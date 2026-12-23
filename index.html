@@ -404,7 +404,7 @@ function genUp(){
     const p = mkPlat(x, genY, type, spd, ph);
     if(type==='moving') p.x = movingX(p,0);
     plats.push(p);
-    if(type==='normal' && nh>=150 && rng()<0.09) items.push({id: genId++, p, kind: rng()<0.45 ? 'star' : 'spring', t: -99});
+    if(type==='normal' && nh>=150 && rng()<0.09) { if(rng()<0.45) items.push({id: genId++, p, kind: 'star'}); else { p.type = 'spring'; p.t = -99; genId++; } }
     if(nh>=500 && rng() < 0.08+0.18*d) plats.push(mkPlat(rng()*(W-PW), genY+25+rng()*20, 'fragile', 0, 0));
     if(nh>=4500 && rng() < 0.05+0.13*d){
       const ex = 40 + rng()*(W-120);
@@ -417,7 +417,7 @@ function genUp(){
 }
 
 function newPlayer(x){
-  return {tx: undefined, x, y: H-120, vx:0, vy: JUMP, drift:0, inv:0, warp:0, alive:true, respawn:0, bonus:0, sc:0, gone:false};
+  return {tx: undefined, x, y: H-120, vx:0, vy: JUMP, drift:0, inv:0, warp:0, sprung:false, alive:true, respawn:0, bonus:0, sc:0, gone:false};
 }
 
 function startMatch(seed, md){
@@ -463,7 +463,7 @@ function step(){
   enemies = enemies.filter(e=>e.y < camY+H+60);
   genUp();
 
-  if(conn && tick%2===0) send({t:'s', x:me.x, y:me.y, vx:me.vx, vy:me.vy, inv:me.inv, w:me.warp, b:me.bonus, sc:myScore(), a:me.alive?1:0});
+  if(conn && tick%2===0) send({t:'s', x:me.x, y:me.y, vx:me.vx, vy:me.vy, inv:me.sprung ? Math.max(me.inv,120) : me.inv, w:me.warp, b:me.bonus, sc:myScore(), a:me.alive?1:0});
 }
 
 function removeLocal(kind,id){
@@ -492,6 +492,7 @@ function movePlayer(){
     me.vy += G; me.y += me.vy;
   }
   if(me.inv > 0) me.inv--;
+  if(me.sprung && me.vy >= 0) me.sprung = false;
 
   if(me.vy > 0 && me.warp === 0){
     const bottom = me.y + SIZE;
@@ -500,8 +501,8 @@ function movePlayer(){
         if(p.type==='fragile'){ consume('p', p.id); sfx('break'); }
         else {
           me.y = p.y - SIZE; me.drift = p.type==='conveyor' ? p.spd*1.8 : 0;
-          const sp = items.find(it=>it.p===p && it.kind==='spring' && me.x+SIZE > p.x+PW/2-16 && me.x < p.x+PW/2+16);
-          if(sp){ me.vy = SPRING_V; sp.t = tick; sfx('spring'); } else { me.vy = JUMP; sfx('jump'); }
+          if(p.type==='spring'){ me.vy = SPRING_V; me.sprung = true; p.t = tick; sfx('spring'); }
+          else { me.vy = JUMP; sfx('jump'); }
         }
         break;
       }
@@ -518,7 +519,7 @@ function movePlayer(){
 
   for(const e of enemies.slice()){
     if(me.x+SIZE-5 > e.x && me.x+5 < e.x+e.w && me.y+SIZE > e.y && me.y < e.y+e.h){
-      if(me.inv>0 || me.warp>0){ consume('e', e.id); me.bonus += 100; sfx('stomp'); }
+      if(me.inv>0 || me.warp>0 || me.sprung){ consume('e', e.id); me.bonus += 100; sfx('stomp'); }
       else if(me.vy > 0 && prevBottom <= e.y+10){ consume('e', e.id); me.vy = JUMP; me.bonus += 100; sfx('stomp'); }
       else { me.y = camY + H + 1; }
       break;
@@ -538,7 +539,7 @@ function updateCamera(){
 function respawnStep(){
   if(other.gone || !other.alive) return;
   if(--me.respawn <= 0){
-    me.x = other.x; me.y = other.y; me.vx = 0; me.vy = JUMP; me.drift = 0; me.warp = 0;
+    me.x = other.x; me.y = other.y; me.vx = 0; me.vy = JUMP; me.drift = 0; me.warp = 0; me.sprung = false;
     me.inv = 120; me.alive = true; sfx('respawn');
     send({t:'alive'});
   }
@@ -554,7 +555,7 @@ function finish(res){
 }
 
 function die(){
-  me.alive = false; sfx('die');
+  me.alive = false; me.sprung = false; sfx('die');
   send({t:'dead'});
   if(mode==='single') finish('over');
   else if(mode==='versus') finish('lose');
@@ -707,9 +708,9 @@ function lobbyIcon(t){ $('lobbyIcon').textContent = t; $('lobbyIcon').classList.
 // ---------- 分层背景(平面风格) ----------
 // 高度 h 对应的阶段:0 城市地面 / 1500 天空 / 4000 云层 / 7000 宇宙 / 11000 外星
 const SKY = [   // [高度, 天空颜色]
-  [0,     [120,196,240]],
-  [1500,  [ 88,170,235]],
-  [4000,  [150,180,220]],
+  [0,     [170,214,240]],
+  [1500,  [150,200,238]],
+  [4000,  [182,198,222]],
   [7000,  [ 40, 44,100]],
   [9000,  [ 14, 16, 42]],
   [11000, [ 30, 12, 52]],
@@ -735,8 +736,8 @@ function drawCloud(x, y, s, a){
 
 function drawCity(h){
   const layers = [   // [视差, 颜色, 窗户颜色, 种子, 高度系数]
-    [0.25, '#8fb4d6', null, 11, 0.8],
-    [0.5,  '#46638c', '#ffe08a', 23, 1]
+    [0.25, '#c3d4e4', null, 11, 0.8],
+    [0.5,  '#8ea3bd', '#f4ead0', 23, 1]
   ];
   for(const [par, col, win, seed, hk] of layers){
     const base = H + h*par;
@@ -756,11 +757,11 @@ function drawCity(h){
       x += bw; k++;
     }
     if(par===0.5){
-      ctx.fillStyle = '#5fae4c'; ctx.fillRect(0, base, W, H);
+      ctx.fillStyle = '#a7c99a'; ctx.fillRect(0, base, W, H);
       for(let i=0;i<9;i++){
         const tx = 20 + i*46 + hash(i+9)*14;
-        ctx.fillStyle = '#7a5332'; ctx.fillRect(tx-2, base-14, 4, 14);
-        ctx.fillStyle = '#3f9a42'; circle(tx, base-20, 11);
+        ctx.fillStyle = '#9c8670'; ctx.fillRect(tx-2, base-14, 4, 14);
+        ctx.fillStyle = '#8fbf85'; circle(tx, base-20, 11);
       }
     }
   }
@@ -777,7 +778,7 @@ function drawClouds(h){
       const r = hash(k*31+i*7+3), r2 = hash(k*17+i*13+5);
       const cy = H - (k*TILE + r2*TILE - h*par);
       const drift = ((r*W*2 + tick*(0.12+r2*0.25)) % (W+200)) - 100;
-      drawCloud(drift, cy, 0.6+r*0.9, 0.7+r2*0.3);
+      drawCloud(drift, cy, 0.6+r*0.9, 0.55+r2*0.25);
     }
   }
 }
@@ -852,27 +853,37 @@ function drawBackground(){
 }
 
 function drawMenuBg(){
-  ctx.fillStyle = 'rgb(120,196,240)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = 'rgb(170,214,240)'; ctx.fillRect(0,0,W,H);
   ctx.fillStyle = '#ffe27a'; circle(320, 90, 32);
   drawCity(0);
 }
 
 // ---------- 平面材质 ----------
-const PLAT_COLOR = {normal:'#5cc85a', moving:'#3d9be9', conveyor:'#f5a23a', fragile:'#a88a76'};
+const PLAT_COLOR = {normal:'#22a83a', moving:'#1565e0', conveyor:'#ff8800', fragile:'#8d5a3b', spring:'#e8282b'};
+const PLAT_EDGE = '#14202e';
 function drawPlat(p){
-  ctx.fillStyle = PLAT_COLOR[p.type];
-  ctx.beginPath(); ctx.roundRect(p.x, p.y, PW, PH, 6); ctx.fill();
+  if(p.type==='spring') return drawSpringPlat(p);
+  ctx.fillStyle = PLAT_COLOR[p.type]; ctx.strokeStyle = PLAT_EDGE; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(p.x, p.y, PW, PH, 6); ctx.fill(); ctx.stroke(); ctx.lineWidth = 1;
 }
-
-function drawSpring(it){
-  const p = it.p, cx = p.x + PW/2, top = p.y;
-  const since = tick - it.t, k = since < 10 ? 0.45 + 0.55*since/10 : 1;   // 被踩后压缩再弹回
-  const hgt = 16*k;
-  ctx.strokeStyle = '#7d8796'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round';
-  ctx.beginPath(); ctx.moveTo(cx-7, top);
-  for(let i=1;i<=4;i++) ctx.lineTo(cx + (i%2 ? 7 : -7), top - hgt*i/4);
-  ctx.stroke(); ctx.lineWidth = 1;
-  ctx.fillStyle = '#ef5350'; ctx.beginPath(); ctx.roundRect(cx-11, top-hgt-5, 22, 5, 2); ctx.fill();
+// 弹簧平台:上面一块红色踏板,下面两组弹簧;被踩时压缩再回弹
+function drawSpringPlat(p){
+  const since = tick - p.t, k = since < 12 ? 0.35 + 0.65*since/12 : 1;
+  const coil = 12*k, plateY = p.y + (12 - coil);
+  ctx.strokeStyle = PLAT_EDGE; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.roundRect(p.x+4, p.y+PH+10, PW-8, 4, 2); ctx.stroke();
+  ctx.fillStyle = '#9aa6b6'; ctx.beginPath(); ctx.roundRect(p.x+4, p.y+PH+10, PW-8, 4, 2); ctx.fill();
+  for(const cx of [p.x+PW*0.27, p.x+PW*0.73]){
+    ctx.strokeStyle = '#9aa6b6'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx-6, p.y+PH+10);
+    for(let i=1;i<=4;i++) ctx.lineTo(cx + (i%2 ? 6 : -6), p.y+PH+10 - (p.y+PH+10-(plateY+PH))*i/4);
+    ctx.stroke();
+  }
+  ctx.fillStyle = PLAT_COLOR.spring; ctx.strokeStyle = PLAT_EDGE; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(p.x, plateY, PW, PH, 6); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  for(const cx of [p.x+PW/2-12, p.x+PW/2, p.x+PW/2+12]){ ctx.beginPath(); ctx.moveTo(cx-4, plateY+PH-3); ctx.lineTo(cx, plateY+3); ctx.lineTo(cx+4, plateY+PH-3); ctx.fill(); }
+  ctx.lineWidth = 1;
 }
 
 function drawEnemy(e){
@@ -913,10 +924,10 @@ function drawStar(cx,cy,R,r){
 }
 
 const EMOJI_FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
-const FACES = {me: ['😀','😄','😮','😎','🤩'], other: ['🙂','😃','😯','😎','🤩']};
+const FACES = {me: ['😅','🤪','😱','😎','🤯'], other: ['😓','😜','😨','🤠','🥴']};   // 平时/上升/下落/无敌/弹簧
 function heroFace(p, set){
   const f = FACES[set];
-  if(p.vy < -15) return f[4];          // 弹簧起飞
+  if(p.sprung || p.vy < -15) return f[4];   // 弹簧冲刺
   if(p.inv > 0) return f[3];           // 无敌
   if(p.vy < -4) return f[1];           // 上升
   if(p.vy > 6) return f[2];            // 下落
@@ -926,7 +937,7 @@ function drawFrog(p, color, alpha){
   const cx = p.x + SIZE/2, cy = p.y + SIZE/2, mine = p===me;
   const flicker = p.inv>0 && p.inv<60 && Math.floor(tick/4)%2;
   ctx.save(); ctx.globalAlpha = alpha;
-  if(p.inv>0 && !flicker){              // 无敌:彩色圆环
+  if((p.inv>0 && !flicker) || p.sprung){   // 无敌/弹簧冲刺:彩色圆环
     ctx.strokeStyle = `hsl(${tick*8%360},90%,60%)`; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(cx, cy, 21, 0, Math.PI*2); ctx.stroke();
   }
@@ -943,7 +954,7 @@ function drawWorld(){
   plats.forEach(p=>{
     drawPlat(p);
     if(p.type==='conveyor'){
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.2; ctx.beginPath();
       let off = (tick*0.8*p.spd) % 12; if(off<0) off += 12;
       for(let k=-12;k<PW;k+=12){
         const cx = p.x + k + off;
@@ -953,14 +964,13 @@ function drawWorld(){
       ctx.stroke(); ctx.lineWidth = 1;
     }
     if(p.type==='fragile'){
-      ctx.strokeStyle = '#6d5243'; ctx.lineWidth = 2; ctx.beginPath();
+      ctx.strokeStyle = '#2a1a10'; ctx.lineWidth = 2; ctx.beginPath();
       ctx.moveTo(p.x+PW*0.38,p.y); ctx.lineTo(p.x+PW*0.5,p.y+PH*0.55); ctx.lineTo(p.x+PW*0.44,p.y+PH); ctx.stroke(); ctx.lineWidth = 1;
     }
   });
   items.forEach(it=>{
-    if(it.kind==='spring'){ drawSpring(it); return; }
     const cx = it.p.x+PW/2, cy = it.p.y-16 + Math.sin(tick*0.1)*2;
-    ctx.fillStyle = '#ffc93c'; drawStar(cx,cy,12,5.5);
+    ctx.fillStyle = '#ffc93c'; drawStar(cx,cy,12,5.5); ctx.strokeStyle = PLAT_EDGE; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
   });
   enemies.forEach(drawEnemy);
   if(mode!=='single' && other.alive && !other.gone) drawFrog(other, '#64b5f6', mode==='versus' ? 0.6 : 1);
