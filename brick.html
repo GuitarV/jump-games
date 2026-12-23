@@ -26,7 +26,7 @@ const W = 400, H = 600, CELL = 5, COLS = W / CELL;       // 80 列
 const TOP = 34, ROWS = 80;                                // 网格从 y=34 开始,共 80 行(到 y=434)
 const PADDLE_Y = 552, PADDLE_W = 72, PADDLE_H = 10;
 const R = 3, SPEED = 6.6, SUB = 6;                        // 球半径、速度(比之前的 8.5 慢)、每帧子步数
-const LIVES = 5, FIRE_GAP = 7;                            // 每关 5 个球;松手后手上的球每隔 7 帧连发
+const LIVES = 5;                                          // 每关 5 条命:可以发球 5 次,场上没球时才能发下一次
 const MAX_ALL = 40;                                       // 道具加球后总球数上限
 const PIERCE = 1;                                         // 打碎 1 块砖后可继续穿过,第 2 块才反弹
 const DROP_P = 1/200, X2_SHARE = 0.25;                    // 每块砖掉道具的概率;其中 ×2 的占比
@@ -39,7 +39,7 @@ cv.width = W*DPR; cv.height = H*DPR;
 // 网格:0 空 / 1 砖 / 2 墙;hp 为砖块剩余次数
 let grid, hp, ins, corr, layer, lctx, dryHits = [];
 let balls = [], parts = [], drops = [];
-let level = 1, total = 0, left = 0, broken = 0, tick = 0, clearT = 0, failT = 0, cd = 0, lives = LIVES, queue = 0, fireAng = -Math.PI/2;
+let level = 1, total = 0, left = 0, broken = 0, tick = 0, clearT = 0, failT = 0, cd = 0, lives = LIVES;
 let paddleX = W/2, targetX = W/2, combo = 0, comboT = 0, comboShow = 0, comboVal = 0, shake = 0;
 let aimAng = -Math.PI/2, aiming = false, lastAng = -Math.PI/2, mouthX = W/2, mouthY = 400;
 
@@ -147,7 +147,7 @@ function buildLevel(){
       if(y >= endY - plug && y < endY){ grid[i] = 1; hp[i] = level >= 10 ? 4 : t; total++; }
     }
   }
-  left = total; balls = []; parts = []; drops = []; clearT = 0; failT = 0; lives = LIVES; cd = 0; queue = 0;
+  left = total; balls = []; parts = []; drops = []; clearT = 0; failT = 0; lives = LIVES; cd = 0;
   combo = 0; comboT = 0; comboShow = 0; aiming = false;
   layer = document.createElement('canvas'); layer.width = W*DPR; layer.height = H*DPR;
   lctx = layer.getContext('2d'); lctx.setTransform(DPR,0,0,DPR,0,0);
@@ -218,20 +218,18 @@ function jitter(b){ const a = Math.atan2(b.vy, b.vx) + (Math.random()-.5)*0.4; b
 // ---------- 球 ----------
 function newBall(x, y, ang){ return {x, y, vx:Math.cos(ang)*SPEED, vy:Math.sin(ang)*SPEED, trail:[], pierce:PIERCE}; }
 const clampAim = a => Math.max(-Math.PI+0.12, Math.min(-0.12, a));
-// lives = 手上(挡板上)握着的球。松手时全部沿同一角度连发;球回来被挡板接住会重新回到手上,掉下去才算丢失
+// 发一次球消耗一条命;场上还有球时不能发
+function canLaunch(){ return lives > 0 && !balls.length && !clearT && !failT; }
 function launch(ang){
-  if(lives <= 0 || queue > 0 || clearT > 0 || failT > 0) return false;
-  lastAng = fireAng = clampAim(ang); queue = lives; lives = 0; cd = 0;
+  if(!canLaunch()) return false;
+  lives--; lastAng = clampAim(ang);
+  balls.push(newBall(paddleX, PADDLE_Y-R-1, lastAng));
+  blip(220, 0.08, 0.06, 'square');
   return true;
-}
-function fireStep(){
-  if(queue <= 0 || cd > 0) return;
-  balls.push(newBall(paddleX, PADDLE_Y-R-1, fireAng)); queue--; cd = FIRE_GAP;
-  blip(220, 0.06, 0.05, 'square');
 }
 function applyDrop(kind){
   if(kind==='p2'){
-    lives += 2;
+    for(let k=0;k<2 && balls.length<MAX_ALL;k++) balls.push(newBall(paddleX, PADDLE_Y-R-1-k*10, lastAng + (k-0.5)*0.05));
     [660,880].forEach((f,i)=>setTimeout(()=>blip(f,0.1,0.08,'square'), i*70));
   } else {
     for(const b of balls.slice()){ if(balls.length>=MAX_ALL) break; const a = Math.atan2(b.vy,b.vx) + (Math.random()<.5?-0.55:0.55); balls.push(newBall(b.x, b.y, a)); }
@@ -258,7 +256,10 @@ function stepBall(b){
   for(let s=0;s<SUB;s++){
     moveAxis(b, 'x'); moveAxis(b, 'y');
     if(b.vy > 0 && b.y+R >= PADDLE_Y && b.y+R <= PADDLE_Y+PADDLE_H+4 && Math.abs(b.x-paddleX) <= PADDLE_W/2+R){
-      b.caught = true; lives++; blip(440, 0.05, 0.05, 'sine'); return;
+      const off = Math.max(-1, Math.min(1, (b.x-paddleX)/(PADDLE_W/2)));
+      const a = -Math.PI/2 + off*1.05;                         // 打在挡板边缘斜飞,打在中间直上
+      b.vx = Math.cos(a)*SPEED; b.vy = Math.sin(a)*SPEED; b.y = PADDLE_Y-R; b.pierce = PIERCE;
+      blip(180, 0.05, 0.05, 'sine');
     }
   }
   if(Math.abs(b.vy) < SPEED*0.22){ b.vy = (b.vy<0?-1:1)*SPEED*0.22; b.vx = Math.sign(b.vx||1)*Math.sqrt(SPEED*SPEED-b.vy*b.vy); }
@@ -298,8 +299,7 @@ function step(){
     for(let i=0;i<grid.length;i++) if(grid[i]===1){ hp[i] = 1; hitCell(i); shake = Math.max(shake, 2); break; }
   }
   balls.forEach(stepBall);
-  fireStep();
-  balls = balls.filter(b=>!b.caught && b.y < H+10);
+  balls = balls.filter(b=>b.y < H+10);
   for(const d of drops){ d.vy = Math.min(2.4, d.vy+0.04); d.y += d.vy; }
   drops = drops.filter(d=>{
     if(d.y >= PADDLE_Y-8 && d.y <= PADDLE_Y+PADDLE_H+8 && Math.abs(d.x-paddleX) <= PADDLE_W/2+10){ applyDrop(d.kind); return false; }
@@ -308,7 +308,7 @@ function step(){
   parts.forEach(p=>{ p.x+=p.vx; p.y+=p.vy; p.vy+=0.12; p.life--; });
   parts = parts.filter(p=>p.life>0);
   // 5 次机会用完、场上没有球也没有道具 -> 本关失败
-  if(!failT && !clearT && left > 0 && lives <= 0 && queue <= 0 && !balls.length && !drops.length){ failT = 1; blip(196,0.5,0.1,'triangle'); }
+  if(!failT && !clearT && left > 0 && lives <= 0 && !balls.length && !drops.length){ failT = 1; blip(196,0.5,0.1,'triangle'); }
   if(clearT > 0 && --clearT === 0){ level++; buildLevel(); }
 }
 
@@ -331,7 +331,7 @@ function draw(){
   // 入口标记
   ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.moveTo(mouthX-6, mouthY+10); ctx.lineTo(mouthX+6, mouthY+10); ctx.lineTo(mouthX, mouthY+3); ctx.fill();
   // 瞄准预测线
-  if(aiming && lives > 0 && !failT && !clearT){
+  if(aiming && canLaunch()){
     const t = traceAim(aimAng, 1100);
     ctx.strokeStyle = t.entered ? '#4cd97b' : t.plug ? '#ffd23f' : 'rgba(255,255,255,.55)'; ctx.lineWidth = 2; ctx.setLineDash([5,6]);
     ctx.beginPath(); ctx.moveTo(t.pts[0], t.pts[1]); for(let k=2;k<t.pts.length;k+=2) ctx.lineTo(t.pts[k], t.pts[k+1]); ctx.stroke(); ctx.setLineDash([]);
@@ -343,7 +343,7 @@ function draw(){
     ctx.fillText(d.kind==='x2' ? '×2' : '+2', d.x, d.y+1);
   }
   ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.roundRect(paddleX-PADDLE_W/2, PADDLE_Y, PADDLE_W, PADDLE_H, 5); ctx.fill();
-  if(lives + queue > 0){ ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(paddleX, PADDLE_Y-R-1, R+0.4, 0, 7); ctx.fill(); }
+  if(canLaunch()){ ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(paddleX, PADDLE_Y-R-1, R+0.4, 0, 7); ctx.fill(); }
   ctx.restore();
 
   // 顶部:关卡 + 进度条
@@ -353,10 +353,9 @@ function draw(){
   ctx.fillStyle = '#ffffff'; ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   ctx.fillText(level, 18, 18);
   // 底部:剩余发射次数(5 个球)
-  const held = lives + queue, slots = Math.max(LIVES, held), alive = held + balls.length;
-  for(let k=0;k<slots;k++){
-    ctx.fillStyle = k < held ? '#ffffff' : k < alive ? '#7d88b0' : '#2c3354';
-    ctx.beginPath(); ctx.arc(W/2 - (slots-1)*8 + k*16, 585, 5, 0, 7); ctx.fill();
+  for(let k=0;k<LIVES;k++){                                   // 剩余命数
+    ctx.fillStyle = k < lives ? '#ffffff' : '#2c3354';
+    ctx.beginPath(); ctx.arc(W/2 - (LIVES-1)*8 + k*16, 585, 5, 0, 7); ctx.fill();
   }
   ctx.textAlign = 'center';
   const cv2 = combo >= 30 ? combo : (comboShow > 0 ? comboVal : 0);
@@ -365,7 +364,7 @@ function draw(){
     ctx.fillStyle = '#ffd23f'; ctx.font = `900 ${Math.min(56, 26 + cv2/14)}px system-ui`;
     ctx.fillText('×' + cv2, W/2, 495); ctx.globalAlpha = 1;
   }
-  if(!aiming && lives > 0 && !queue && !clearT && !failT && !balls.length){
+  if(!aiming && canLaunch()){
     ctx.font = `28px ${EMOJI}`; ctx.fillText('👆', W/2, 470 + Math.sin(tick*0.12)*5);
   }
   if(clearT > 0){
@@ -401,7 +400,8 @@ cv.addEventListener('pointerdown', e=>{
   if(failT){ if((x-RETRY.x)**2 + (y-RETRY.y)**2 <= RETRY.r*RETRY.r*2.5) buildLevel(); return; }
   try{ cv.setPointerCapture(e.pointerId); }catch(err){}
   if(y > PADDLE_Y - 30){ dragPaddle = true; targetX = x; }
-  else if(lives > 0 && !clearT){ aiming = true; aimTo(x, y); }
+  else if(canLaunch()){ aiming = true; aimTo(x, y); }
+  else { dragPaddle = true; targetX = x; }
 });
 cv.addEventListener('pointermove', e=>{
   const [x, y] = toXY(e);
@@ -414,7 +414,7 @@ cv.addEventListener('pointercancel', ()=>{ aiming = false; dragPaddle = false; }
 // 键盘:← → / A D 移动,↑ ↓ / W S 调整角度,按住空格瞄准、松开发射
 addEventListener('keydown', e=>{
   keys[e.code] = true;
-  if(e.code==='Space'){ e.preventDefault(); audio(); if(failT){ buildLevel(); return; } if(lives > 0 && !clearT) aiming = true; }
+  if(e.code==='Space'){ e.preventDefault(); audio(); if(failT){ buildLevel(); return; } if(canLaunch()) aiming = true; }
   if(e.code==='KeyM') setMuted(!muted);
 });
 addEventListener('keyup', e=>{ keys[e.code] = false; if(e.code==='Space' && aiming){ aiming = false; launch(aimAng); } });
