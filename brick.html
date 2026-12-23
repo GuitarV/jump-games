@@ -11,12 +11,13 @@
   canvas{height:min(96vh,150vw);aspect-ratio:2/3;max-width:98vw;border-radius:14px;background:#151a2e;display:block;touch-action:none}
   .cb{position:absolute;top:1.6%;width:9%;aspect-ratio:1;border:0;border-radius:50%;background:#262d4a;color:#fff;
       font-size:clamp(12px,2.4vh,20px);cursor:pointer;padding:0;line-height:1;text-decoration:none;display:flex;align-items:center;justify-content:center}
-  #snd{right:3%} #home{right:14%}
+  #snd{right:3%} #home{right:14%} #pause{right:25%}
 </style>
 </head>
 <body>
 <div id="wrap">
   <canvas id="c"></canvas>
+  <button id="pause" class="cb">⏸</button>
   <a id="home" class="cb" href="index.html">🏠</a>
   <button id="snd" class="cb">🔊</button>
 </div>
@@ -29,7 +30,7 @@ const R = 3, SPEED = 6.6, SUB = 6;                        // 球半径、速度(
 const LIVES = 5;                                          // 每关 5 条命:可以发球 5 次,场上没球时才能发下一次
 const MAX_ALL = 40;                                       // 道具加球后总球数上限
 const PIERCE = 1;                                         // 打碎 1 块砖后可继续穿过,第 2 块才反弹
-const DROP_P = 1/200, X2_SHARE = 0.35;                    // 每块砖掉道具的概率;其中 ×2 的占比
+const DROP_P = 1/100, X2_SHARE = 0.35;                    // 每块砖掉道具的概率;其中 ×2 的占比
 // 砖块等级:1 绿 / 2 蓝 / 3 粉 / 4 红,数字就是要打几次
 const TIER = [null, ['#2ecc5a','#27b84f'], ['#2f7cf6','#2a6fe0'], ['#ff5fb3','#f04fa3'], ['#e8283a','#d01f30']];
 const WALL_COLOR = '#e8ecf5', FILL_COLOR = '#2a3253';
@@ -41,6 +42,7 @@ let grid, hp, ins, corr, layer, lctx, dryHits = [];
 let balls = [], parts = [], drops = [];
 let level = 1, total = 0, left = 0, broken = 0, tick = 0, clearT = 0, failT = 0, cd = 0, lives = LIVES;
 let paddleX = W/2, targetX = W/2, combo = 0, comboT = 0, comboShow = 0, comboVal = 0, shake = 0;
+let paused = false;
 let aimAng = -Math.PI/2, aiming = false, lastAng = -Math.PI/2, mouthX = W/2, mouthY = 400;
 
 // ---------- 关卡 ----------
@@ -175,6 +177,10 @@ function popSound(row, tough){
   const n = scale[Math.min(scale.length-1, Math.floor(combo/12))] + (ROWS-row)%5;
   blip(330*Math.pow(2, n/12), 0.06, 0.07, 'triangle');
 }
+function setPaused(v){
+  paused = v; aiming = false; dragPaddle = false;
+  document.getElementById('pause').textContent = v ? '▶' : '⏸';
+}
 function setMuted(v){ muted = v; localStorage.setItem('brick_mute', v?'1':'0'); document.getElementById('snd').textContent = v ? '🔇' : '🔊'; }
 
 // ---------- 砖块 ----------
@@ -292,6 +298,7 @@ function traceAim(ang, maxLen, maxBounce){
 
 // ---------- 主逻辑 ----------
 function step(){
+  if(paused) return;
   tick++;
   if(cd > 0) cd--;
   if(comboT > 0 && --comboT === 0){ if(combo >= 30){ comboVal = combo; comboShow = 60; } combo = 0; }
@@ -375,6 +382,11 @@ function draw(){
     ctx.globalAlpha = Math.min(1, (110-clearT)/20);
     ctx.font = `72px ${EMOJI}`; ctx.fillText('🎉', W/2, 230); ctx.globalAlpha = 1;
   }
+  if(paused){
+    ctx.fillStyle = 'rgba(10,12,24,.72)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#3d5afe'; ctx.beginPath(); ctx.arc(RETRY.x, RETRY.y, RETRY.r, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(RETRY.x-11, RETRY.y-15); ctx.lineTo(RETRY.x-11, RETRY.y+15); ctx.lineTo(RETRY.x+15, RETRY.y); ctx.closePath(); ctx.fill();
+  }
   if(failT){
     ctx.fillStyle = 'rgba(10,12,24,.72)'; ctx.fillRect(0,0,W,H);
     ctx.font = `72px ${EMOJI}`; ctx.fillText('💀', W/2, 230);
@@ -388,7 +400,7 @@ let last = 0, acc = 0;
 function frame(now){
   if(!last) last = now;
   acc += Math.min(now-last, 100); last = now;
-  while(acc >= 1000/60){ step(); keyStep(); acc -= 1000/60; }
+  while(acc >= 1000/60){ step(); if(!paused) keyStep(); acc -= 1000/60; }
   draw();
   requestAnimationFrame(frame);
 }
@@ -401,6 +413,7 @@ function aimTo(x, y){ aimAng = clampAim(Math.atan2(Math.min(y, PADDLE_Y-20) - (P
 cv.addEventListener('pointerdown', e=>{
   e.preventDefault(); audio();
   const [x, y] = toXY(e);
+  if(paused){ setPaused(false); return; }
   if(failT){ if((x-RETRY.x)**2 + (y-RETRY.y)**2 <= RETRY.r*RETRY.r*2.5) buildLevel(); return; }
   try{ cv.setPointerCapture(e.pointerId); }catch(err){}
   if(y > PADDLE_Y - 30){ dragPaddle = true; targetX = x; }
@@ -408,6 +421,7 @@ cv.addEventListener('pointerdown', e=>{
   else { dragPaddle = true; targetX = x; }
 });
 cv.addEventListener('pointermove', e=>{
+  if(paused) return;
   const [x, y] = toXY(e);
   if(aiming) aimTo(x, y);
   else if(dragPaddle || e.pointerType === 'mouse') targetX = x;
@@ -417,6 +431,8 @@ cv.addEventListener('pointerup', release);
 cv.addEventListener('pointercancel', ()=>{ aiming = false; dragPaddle = false; });
 // 键盘:← → / A D 移动,↑ ↓ / W S 调整角度,按住空格瞄准、松开发射
 addEventListener('keydown', e=>{
+  if(e.code==='KeyP' || e.code==='Escape'){ setPaused(!paused); return; }
+  if(paused) return;
   keys[e.code] = true;
   if(e.code==='Space'){ e.preventDefault(); audio(); if(failT){ buildLevel(); return; } if(canLaunch()) aiming = true; }
   if(e.code==='KeyM') setMuted(!muted);
@@ -429,6 +445,8 @@ function keyStep(){
   if(keys.ArrowDown || keys.KeyS) aimAng = clampAim(aimAng + 0.012);
 }
 document.getElementById('snd').onclick = e=>{ e.stopPropagation(); setMuted(!muted); };
+document.getElementById('pause').onclick = e=>{ e.stopPropagation(); setPaused(!paused); };
+addEventListener('blur', ()=>{ keys = {}; });
 setMuted(muted);
 
 buildLevel();
