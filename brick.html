@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>解压打砖块</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{background:#0b0e1a;display:flex;align-items:center;justify-content:center;user-select:none;touch-action:none;overflow:hidden}
+  #wrap{position:relative;line-height:0}
+  canvas{height:min(96vh,150vw);aspect-ratio:2/3;max-width:98vw;border-radius:14px;background:#151a2e;display:block;touch-action:none}
+  .cb{position:absolute;top:1.6%;width:9%;aspect-ratio:1;border:0;border-radius:50%;background:#262d4a;color:#fff;
+      font-size:clamp(12px,2.4vh,20px);cursor:pointer;padding:0;line-height:1;text-decoration:none;display:flex;align-items:center;justify-content:center}
+  #snd{right:3%} #home{right:14%}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <a id="home" class="cb" href="index.html">🏠</a>
+  <button id="snd" class="cb">🔊</button>
+</div>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 400, H = 600, CELL = 5, COLS = W / CELL;       // 80 列
+const TOP = 34, ROWS = 80;                                // 网格从 y=34 开始,共 80 行(到 y=434)
+const PADDLE_Y = 552, PADDLE_W = 72, PADDLE_H = 10;
+const R = 3, SPEED = 6.6, SUB = 6;                        // 球半径、速度(比之前的 8.5 慢)、每帧子步数
+const LIVES = 5, FIRE_GAP = 7;                            // 每关 5 个球;松手后手上的球每隔 7 帧连发
+const MAX_ALL = 40;                                       // 道具加球后总球数上限
+const PIERCE = 1;                                         // 打碎 1 块砖后可继续穿过,第 2 块才反弹
+const DROP_P = 1/200, X2_SHARE = 0.25;                    // 每块砖掉道具的概率;其中 ×2 的占比
+// 砖块等级:1 绿 / 2 蓝 / 3 粉 / 4 红,数字就是要打几次
+const TIER = [null, ['#2ecc5a','#27b84f'], ['#2f7cf6','#2a6fe0'], ['#ff5fb3','#f04fa3'], ['#e8283a','#d01f30']];
+const WALL_COLOR = '#e8ecf5';
+const DPR = (()=>{ try{ const v = (devicePixelRatio||1) * Math.min(innerHeight*0.96, innerWidth*1.5) / H; return Math.min(3, Math.max(1.5, v)); }catch(e){ return 2; } })();
+cv.width = W*DPR; cv.height = H*DPR;
+
+// 网格:0 空 / 1 砖 / 2 墙;hp 为砖块剩余次数
+let grid, hp, ins, corr, layer, lctx, dryHits = [];
+let balls = [], parts = [], drops = [];
+let level = 1, total = 0, left = 0, broken = 0, tick = 0, clearT = 0, failT = 0, cd = 0, lives = LIVES, queue = 0, fireAng = -Math.PI/2;
+let paddleX = W/2, targetX = W/2, combo = 0, comboT = 0, comboShow = 0, comboVal = 0, shake = 0;
+let aimAng = -Math.PI/2, aiming = false, lastAng = -Math.PI/2, mouthX = W/2, mouthY = 400;
+
+// ---------- 关卡 ----------
+// 容器形状(格子坐标,x 0~79,y 0~79);baffle 为容器内部的隔板
+const SHAPES = [
+  {inside:(x,y)=>Math.hypot(x-40,(y-28)*1.05)<=26 || (x>=36 && x<=43 && y>=48 && y<=58)},                      // 烧瓶
+  {inside:(x,y)=>y>=1 && y<=58 && Math.abs(x-39.5) <= Math.max(2.5, (58-y)*0.66)},                              // 漏斗
+  {inside:(x,y)=>(x>=8&&x<=71&&y>=2&&y<=40) || (y>40&&y<=50&&Math.abs(x-39.5)<=31.5-(y-40)*2.6) || (x>=35&&x<=44&&y>50&&y<=58)}, // 瓶子
+  {inside:(x,y)=>{ const u=(x-39.5)/33, v=-(y-28)/28+0.3; const q=u*u+v*v-1; return (q*q*q - u*u*v*v*v <= 0) || (x>=37&&x<=42&&y>=50&&y<=58); }}, // 爱心
+  {inside:(x,y)=>x>=2&&x<=77&&y>=1&&y<=56,
+   baffle:(x,y)=>(y===15&&x<=54) || (y===30&&x>=25) || (y===45&&x<=54)},                                       // 迷宫箱
+  {inside:(x,y)=>Math.hypot(x-21,y-23)<=19 || Math.hypot(x-58,y-23)<=19 || (x>=21&&x<=58&&y>=17&&y<=29) || (x>=36&&x<=43&&y>=29&&y<=58)}, // 双泡
+  {inside:(x,y)=>Math.abs(x-39.5)/38 + Math.abs(y-28)/28 <= 1 || (x>=36&&x<=43&&y>=50&&y<=58)},                  // 菱形
+  {inside:(x,y)=>Math.hypot(x-39.5,y-28)<=30 || (x>=36&&x<=43&&y>=50&&y<=58), baffle:(x,y)=>Math.hypot(x-39.5,y-28)<=8} // 甜甜圈
+];
+// 入口通道:从容器底部小口出发的路线。D 向下 / L 向左 / R 向右,数字是格数
+// shield:通道口正下方挡一块墙板,只能斜着打进去
+const ENTRANCES = [
+  {cw:2, path:[['D',12]]},                                       // 1 直通(热身)
+  {cw:3, path:[['D',4],['R',14],['D',8]]},                       // 2 单拐弯
+  {cw:2, path:[['D',10]], shield:true},                          // 3 挡板
+  {cw:3, path:[['D',4],['L',16],['D',8]]},                       // 4 单拐弯(反向)
+  {cw:3, path:[['D',3],['R',10],['D',5],['L',22],['D',5]]},      // 5 之字形
+  {cw:3, path:[['D',4],['L',14],['D',4]], shield:true},          // 6 拐弯 + 挡板
+  {cw:3, path:[['D',3],['L',10],['D',5],['R',22],['D',5]]},      // 7 之字形(反向)
+  {cw:3, path:[['D',3],['R',12],['D',4],['L',24],['D',3]], shield:true} // 8 之字形 + 挡板
+];
+const hash = n => { n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3) | 0; n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967296; };
+
+// 砖块等级分布:按 4x4 的小块聚成团,关卡越高高级砖越多
+function tierAt(x, y, seed){
+  const r = hash(((x>>2)*73856093) ^ ((y>>2)*19349663) ^ seed);
+  const lv = level, cyc = Math.floor((lv-1)/8);
+  const pRed = lv>=6 ? 0.04 + 0.02*cyc : 0, pPink = lv>=4 ? 0.08 + 0.03*cyc : 0, pBlue = 0.14 + 0.03*Math.min(lv,8) + 0.04*cyc;
+  if(r < pRed) return 4;
+  if(r < pRed+pPink) return 3;
+  if(r < pRed+pPink+pBlue) return 2;
+  return 1;
+}
+
+function paintCell(i){
+  const x = (i%COLS)*CELL, y = TOP + Math.floor(i/COLS)*CELL;
+  lctx.clearRect(x-0.3, y-0.3, CELL+0.6, CELL+0.6);
+  if(grid[i]===2){ lctx.fillStyle = WALL_COLOR; lctx.fillRect(x-0.2, y-0.2, CELL+0.4, CELL+0.4); }
+  else if(grid[i]===1){ const cx = i%COLS, cy = Math.floor(i/COLS); lctx.fillStyle = TIER[hp[i]][(cx+cy)&1]; lctx.fillRect(x, y, CELL-0.6, CELL-0.6); }
+}
+
+function buildLevel(){
+  const N = COLS*ROWS;
+  grid = new Uint8Array(N); hp = new Uint8Array(N); ins = new Uint8Array(N);
+  const S = SHAPES[(level-1) % SHAPES.length], E = ENTRANCES[(level-1) % ENTRANCES.length];
+  const seed = level*7919;
+  for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++) if(S.inside(x,y)) ins[y*COLS+x] = 1;
+  // 容器最低处,找一段 cw 格宽的出口
+  const cw = E.cw;
+  let lowY = -1, lowX = 39;
+  for(let x=0;x<=COLS-cw;x++) for(let y=ROWS-1;y>=0;y--){
+    let ok = true; for(let k=0;k<cw;k++) if(!ins[y*COLS+x+k]) ok = false;
+    if(ok){ if(y > lowY || (y===lowY && Math.abs(x+cw/2-40) < Math.abs(lowX+cw/2-40))){ lowY = y; lowX = x; } break; }
+  }
+  // 入口通道:一个 cw×cw 的方块沿路线移动,经过的格子都挖空
+  corr = new Uint8Array(N);
+  let cx = lowX, cy = lowY+1;
+  const carve = ()=>{ for(let dy=0;dy<cw;dy++) for(let dx=0;dx<cw;dx++){ const xx=cx+dx, yy=cy+dy; if(xx>=1&&xx<COLS-1&&yy>=0&&yy<ROWS) corr[yy*COLS+xx] = 1; } };
+  carve();
+  for(const [d,n] of E.path) for(let k=0;k<n;k++){
+    if(d==='D') cy++; else if(d==='L') cx = Math.max(1, cx-1); else cx = Math.min(COLS-1-cw, cx+1);
+    carve();
+  }
+  const endY = cy + cw;              // 通道口所在行(下方就是开放区域)
+  // 墙:容器和通道外侧 1 格
+  for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++){
+    const i = y*COLS+x;
+    if(ins[i] || corr[i]) continue;
+    let near = false;
+    for(let dy=-1;dy<=1 && !near;dy++) for(let dx=-1;dx<=1;dx++){
+      const xx = x+dx, yy = y+dy;
+      if(xx>=0 && xx<COLS && yy>=0 && yy<ROWS && (ins[yy*COLS+xx] || corr[yy*COLS+xx])){ near = true; break; }
+    }
+    if(near) grid[i] = 2;
+  }
+  // 通道口正下方保持畅通
+  for(let y=endY;y<ROWS;y++) for(let k=0;k<cw;k++) grid[y*COLS+cx+k] = 0;
+  // 挡板:通道口下方 4 格处一块 1 格厚的墙板
+  if(E.shield){
+    const sy = endY + 4;
+    if(sy < ROWS) for(let x=Math.max(0,cx-7); x<Math.min(COLS,cx+cw+7); x++) grid[sy*COLS+x] = 2;
+  }
+  mouthX = (cx + cw/2)*CELL; mouthY = TOP + endY*CELL;
+  // 容器内部铺满砖块,隔板为墙
+  total = 0;
+  for(let i=0;i<N;i++){
+    if(!ins[i]) continue;
+    const x = i%COLS, y = Math.floor(i/COLS);
+    if(S.baffle && S.baffle(x,y)){ grid[i] = 2; continue; }
+    grid[i] = 1; hp[i] = tierAt(x, y, seed); total++;
+  }
+  // 高难度关卡:通道里塞中高级砖块,先打通才能进去
+  if(level >= 5){
+    const t = level >= 8 ? 3 : 2, plug = level >= 8 ? 6 : 4;
+    for(let i=0;i<N;i++){
+      if(!corr[i] || grid[i]) continue;
+      const y = Math.floor(i/COLS);
+      if(y >= endY - plug && y < endY){ grid[i] = 1; hp[i] = level >= 10 ? 4 : t; total++; }
+    }
+  }
+  left = total; balls = []; parts = []; drops = []; clearT = 0; failT = 0; lives = LIVES; cd = 0; queue = 0;
+  combo = 0; comboT = 0; comboShow = 0; aiming = false;
+  layer = document.createElement('canvas'); layer.width = W*DPR; layer.height = H*DPR;
+  lctx = layer.getContext('2d'); lctx.setTransform(DPR,0,0,DPR,0,0);
+  for(let i=0;i<N;i++) if(grid[i]) paintCell(i);
+}
+
+// ---------- 音效 ----------
+let actx = null, muted = localStorage.getItem('brick_mute')==='1', lastPop = 0;
+function audio(){ if(!actx){ const AC = globalThis.AudioContext||globalThis.webkitAudioContext; if(!AC) return null; actx = new AC(); } if(actx.state==='suspended') actx.resume(); return actx; }
+function blip(freq, dur, vol, type){
+  if(muted) return; const a = audio(); if(!a) return;
+  const t = a.currentTime, o = a.createOscillator(), g = a.createGain();
+  o.type = type||'sine'; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq*1.5, t+dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+dur+0.02);
+}
+function popSound(row, tough){
+  const now = performance.now(); if(now - lastPop < 28) return; lastPop = now;
+  if(tough){ blip(150, 0.05, 0.06, 'square'); return; }
+  const scale = [0,2,4,7,9,12,14,16,19,21,24];
+  const n = scale[Math.min(scale.length-1, Math.floor(combo/12))] + (ROWS-row)%5;
+  blip(330*Math.pow(2, n/12), 0.06, 0.07, 'triangle');
+}
+function setMuted(v){ muted = v; localStorage.setItem('brick_mute', v?'1':'0'); document.getElementById('snd').textContent = v ? '🔇' : '🔊'; }
+
+// ---------- 砖块 ----------
+function cellAt(px, py){
+  const cx = Math.floor(px/CELL), cy = Math.floor((py-TOP)/CELL);
+  if(cx<0 || cx>=COLS || cy<0 || cy>=ROWS) return -1;
+  return cy*COLS+cx;
+}
+// 打一下砖块;碎了返回 true
+function hitCell(i){
+  const x = (i%COLS)*CELL, y = TOP + Math.floor(i/COLS)*CELL;
+  if(--hp[i] > 0){ paintCell(i); popSound(Math.floor(i/COLS), true); return false; }
+  grid[i] = 0; left--; broken++; combo++; comboT = 45;
+  paintCell(i);
+  if(parts.length < 500) for(let k=0;k<2;k++) parts.push({x:x+2.5, y:y+2.5, vx:(Math.random()-.5)*3, vy:(Math.random()-.5)*3-1, life:22+Math.random()*12, c:TIER[1][0]});
+  popSound(Math.floor(i/COLS), false);
+  if(Math.random() < DROP_P) drops.push({x:x+2.5, y:y+2.5, vy:0.6, kind: Math.random()<X2_SHARE ? 'x2' : 'p2'});
+  if(left<=0){ clearT = 110; shake = 8; blip(523,0.3,0.12,'square'); setTimeout(()=>blip(784,0.4,0.12,'square'),130); }
+  return true;
+}
+// 球按 6x6 方形检查 9 个点;返回 {wall, hit, tough}
+const PROBE = [[-R,-R],[0,-R],[R-0.01,-R],[-R,0],[0,0],[R-0.01,0],[-R,R-0.01],[0,R-0.01],[R-0.01,R-0.01]];
+function collide(b, dry){
+  let wall = false, hit = false, tough = false;
+  const seen = [];
+  for(const [ox,oy] of PROBE){
+    const i = cellAt(b.x+ox, b.y+oy);
+    if(i<0 || !grid[i] || seen.includes(i)) continue;
+    seen.push(i);
+    if(grid[i]===2){ wall = true; continue; }
+    hit = true;
+    if(dry){ dryHits.push(i); continue; }
+    if(!hitCell(i)) tough = true;
+  }
+  return {wall, hit, tough};
+}
+// 碰墙、或者砖块没被打碎就反弹;砖块碎了先消耗穿透次数
+function shouldBounce(b, r){
+  if(r.wall || r.tough){ b.pierce = PIERCE; return true; }
+  if(r.hit){ if(b.pierce > 0){ b.pierce--; return false; } b.pierce = PIERCE; return true; }
+  return false;
+}
+function jitter(b){ const a = Math.atan2(b.vy, b.vx) + (Math.random()-.5)*0.4; b.vx = Math.cos(a)*SPEED; b.vy = Math.sin(a)*SPEED; }
+
+// ---------- 球 ----------
+function newBall(x, y, ang){ return {x, y, vx:Math.cos(ang)*SPEED, vy:Math.sin(ang)*SPEED, trail:[], pierce:PIERCE}; }
+const clampAim = a => Math.max(-Math.PI+0.12, Math.min(-0.12, a));
+// lives = 手上(挡板上)握着的球。松手时全部沿同一角度连发;球回来被挡板接住会重新回到手上,掉下去才算丢失
+function launch(ang){
+  if(lives <= 0 || queue > 0 || clearT > 0 || failT > 0) return false;
+  lastAng = fireAng = clampAim(ang); queue = lives; lives = 0; cd = 0;
+  return true;
+}
+function fireStep(){
+  if(queue <= 0 || cd > 0) return;
+  balls.push(newBall(paddleX, PADDLE_Y-R-1, fireAng)); queue--; cd = FIRE_GAP;
+  blip(220, 0.06, 0.05, 'square');
+}
+function applyDrop(kind){
+  if(kind==='p2'){
+    lives += 2;
+    [660,880].forEach((f,i)=>setTimeout(()=>blip(f,0.1,0.08,'square'), i*70));
+  } else {
+    for(const b of balls.slice()){ if(balls.length>=MAX_ALL) break; const a = Math.atan2(b.vy,b.vx) + (Math.random()<.5?-0.55:0.55); balls.push(newBall(b.x, b.y, a)); }
+    [523,659,784,1047].forEach((f,i)=>setTimeout(()=>blip(f,0.09,0.08,'square'), i*55));
+    shake = Math.max(shake, 4);
+  }
+}
+function moveAxis(b, axis, dry){
+  if(axis==='x'){
+    b.x += b.vx/SUB;
+    if(b.x < R){ b.x = R; b.vx = Math.abs(b.vx); return 'edge'; }
+    if(b.x > W-R){ b.x = W-R; b.vx = -Math.abs(b.vx); return 'edge'; }
+    const r = collide(b, dry);
+    if(dry ? (r.wall || r.hit) : shouldBounce(b, r)){ b.x -= b.vx/SUB; b.vx = -b.vx; if(!dry && !r.wall) jitter(b); return r.wall ? 'wall' : 'brick'; }
+  } else {
+    b.y += b.vy/SUB;
+    if(b.y < R){ b.y = R; b.vy = Math.abs(b.vy); return 'edge'; }
+    const r = collide(b, dry);
+    if(dry ? (r.wall || r.hit) : shouldBounce(b, r)){ b.y -= b.vy/SUB; b.vy = -b.vy; if(!dry && !r.wall) jitter(b); return r.wall ? 'wall' : 'brick'; }
+  }
+  return null;
+}
+function stepBall(b){
+  for(let s=0;s<SUB;s++){
+    moveAxis(b, 'x'); moveAxis(b, 'y');
+    if(b.vy > 0 && b.y+R >= PADDLE_Y && b.y+R <= PADDLE_Y+PADDLE_H+4 && Math.abs(b.x-paddleX) <= PADDLE_W/2+R){
+      b.caught = true; lives++; blip(440, 0.05, 0.05, 'sine'); return;
+    }
+  }
+  if(Math.abs(b.vy) < SPEED*0.22){ b.vy = (b.vy<0?-1:1)*SPEED*0.22; b.vx = Math.sign(b.vx||1)*Math.sqrt(SPEED*SPEED-b.vy*b.vy); }
+  b.trail.push(b.x, b.y); if(b.trail.length > 16) b.trail.splice(0,2);
+}
+// 瞄准预测线:按真实物理模拟一颗不打砖的球,撞墙/边框反弹,碰到砖块停止
+function traceAim(ang, maxLen, maxBounce){
+  maxBounce = maxBounce || 24;
+  const b = {x: paddleX, y: PADDLE_Y-R-1, vx: Math.cos(ang)*SPEED, vy: Math.sin(ang)*SPEED};
+  const pts = [b.x, b.y]; let len = 0, bounces = 0, entered = false; dryHits = [];
+  while(len < maxLen && bounces < maxBounce){
+    let ev = null;
+    for(let s=0;s<SUB;s++){
+      const ex = moveAxis(b, 'x', true), ey = moveAxis(b, 'y', true);
+      ev = ev || (ex==='brick'||ey==='brick' ? 'brick' : (ex||ey));
+      if(ev==='brick') break;
+    }
+    len += SPEED;
+    const i = cellAt(b.x, b.y); if(i>=0 && ins[i]) entered = true;
+    if(ev){ pts.push(b.x, b.y); if(ev==='brick') return {pts, entered: entered || dryHits.some(i=>ins[i]), plug: dryHits.some(i=>corr[i]), hitBrick:true}; bounces++; }
+    if(b.y > PADDLE_Y) break;
+  }
+  pts.push(b.x, b.y);
+  return {pts, entered, hitBrick:false};
+}
+
+// ---------- 主逻辑 ----------
+function step(){
+  tick++;
+  if(cd > 0) cd--;
+  if(comboT > 0 && --comboT === 0){ if(combo >= 30){ comboVal = combo; comboShow = 60; } combo = 0; }
+  if(comboShow > 0) comboShow--;
+  if(shake > 0) shake *= 0.86;
+  if(!aiming) paddleX += (targetX - paddleX)*0.35;
+  paddleX = Math.max(PADDLE_W/2, Math.min(W-PADDLE_W/2, paddleX));
+  if(left > 0 && left <= Math.max(5, Math.floor(total*0.03)) && tick % 3 === 0){
+    for(let i=0;i<grid.length;i++) if(grid[i]===1){ hp[i] = 1; hitCell(i); shake = Math.max(shake, 2); break; }
+  }
+  balls.forEach(stepBall);
+  fireStep();
+  balls = balls.filter(b=>!b.caught && b.y < H+10);
+  for(const d of drops){ d.vy = Math.min(2.4, d.vy+0.04); d.y += d.vy; }
+  drops = drops.filter(d=>{
+    if(d.y >= PADDLE_Y-8 && d.y <= PADDLE_Y+PADDLE_H+8 && Math.abs(d.x-paddleX) <= PADDLE_W/2+10){ applyDrop(d.kind); return false; }
+    return d.y < H+20;
+  });
+  parts.forEach(p=>{ p.x+=p.vx; p.y+=p.vy; p.vy+=0.12; p.life--; });
+  parts = parts.filter(p=>p.life>0);
+  // 5 次机会用完、场上没有球也没有道具 -> 本关失败
+  if(!failT && !clearT && left > 0 && lives <= 0 && queue <= 0 && !balls.length && !drops.length){ failT = 1; blip(196,0.5,0.1,'triangle'); }
+  if(clearT > 0 && --clearT === 0){ level++; buildLevel(); }
+}
+
+// ---------- 绘制 ----------
+const EMOJI = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+const RETRY = {x: W/2, y: 330, r: 38};
+function draw(){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.fillStyle = '#151a2e'; ctx.fillRect(0,0,W,H);
+  const shx = shake > 0.4 ? (Math.random()-.5)*shake : 0, shy = shake > 0.4 ? (Math.random()-.5)*shake : 0;
+  ctx.save();
+  ctx.setTransform(DPR,0,0,DPR,shx*DPR,shy*DPR);
+  ctx.drawImage(layer, 0, 0, W, H);
+  for(const p of parts){ ctx.globalAlpha = Math.min(1, p.life/14); ctx.fillStyle = p.c; ctx.fillRect(p.x-1.5, p.y-1.5, 3, 3); }
+  ctx.globalAlpha = 1;
+  for(const b of balls){
+    for(let k=0;k<b.trail.length;k+=2){ ctx.globalAlpha = (k/b.trail.length)*0.35; ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(b.trail[k], b.trail[k+1], R*0.8, 0, 7); ctx.fill(); }
+    ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(b.x, b.y, R+0.4, 0, 7); ctx.fill();
+  }
+  // 入口标记
+  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.moveTo(mouthX-6, mouthY+10); ctx.lineTo(mouthX+6, mouthY+10); ctx.lineTo(mouthX, mouthY+3); ctx.fill();
+  // 瞄准预测线
+  if(aiming && lives > 0 && !failT && !clearT){
+    const t = traceAim(aimAng, 1100);
+    ctx.strokeStyle = t.entered ? '#4cd97b' : t.plug ? '#ffd23f' : 'rgba(255,255,255,.55)'; ctx.lineWidth = 2; ctx.setLineDash([5,6]);
+    ctx.beginPath(); ctx.moveTo(t.pts[0], t.pts[1]); for(let k=2;k<t.pts.length;k+=2) ctx.lineTo(t.pts[k], t.pts[k+1]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for(const d of drops){
+    ctx.fillStyle = d.kind==='x2' ? '#ff7a1a' : '#2ecc5a';
+    ctx.beginPath(); ctx.roundRect(d.x-15, d.y-9, 30, 18, 9); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(d.kind==='x2' ? '×2' : '+2', d.x, d.y+1);
+  }
+  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.roundRect(paddleX-PADDLE_W/2, PADDLE_Y, PADDLE_W, PADDLE_H, 5); ctx.fill();
+  if(lives + queue > 0){ ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(paddleX, PADDLE_Y-R-1, R+0.4, 0, 7); ctx.fill(); }
+  ctx.restore();
+
+  // 顶部:关卡 + 进度条
+  const prog = total ? 1 - left/total : 0;
+  ctx.fillStyle = '#262d4a'; ctx.beginPath(); ctx.roundRect(54, 12, 220, 10, 5); ctx.fill();
+  ctx.fillStyle = '#4cd97b'; ctx.beginPath(); ctx.roundRect(54, 12, Math.max(10, 220*prog), 10, 5); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(level, 18, 18);
+  // 底部:剩余发射次数(5 个球)
+  const held = lives + queue, slots = Math.max(LIVES, held), alive = held + balls.length;
+  for(let k=0;k<slots;k++){
+    ctx.fillStyle = k < held ? '#ffffff' : k < alive ? '#7d88b0' : '#2c3354';
+    ctx.beginPath(); ctx.arc(W/2 - (slots-1)*8 + k*16, 585, 5, 0, 7); ctx.fill();
+  }
+  ctx.textAlign = 'center';
+  const cv2 = combo >= 30 ? combo : (comboShow > 0 ? comboVal : 0);
+  if(cv2){
+    ctx.globalAlpha = combo >= 30 ? 0.9 : comboShow/60;
+    ctx.fillStyle = '#ffd23f'; ctx.font = `900 ${Math.min(56, 26 + cv2/14)}px system-ui`;
+    ctx.fillText('×' + cv2, W/2, 495); ctx.globalAlpha = 1;
+  }
+  if(!aiming && lives > 0 && !queue && !clearT && !failT && !balls.length){
+    ctx.font = `28px ${EMOJI}`; ctx.fillText('👆', W/2, 470 + Math.sin(tick*0.12)*5);
+  }
+  if(clearT > 0){
+    ctx.globalAlpha = Math.min(1, (110-clearT)/20);
+    ctx.font = `72px ${EMOJI}`; ctx.fillText('🎉', W/2, 230); ctx.globalAlpha = 1;
+  }
+  if(failT){
+    ctx.fillStyle = 'rgba(10,12,24,.72)'; ctx.fillRect(0,0,W,H);
+    ctx.font = `72px ${EMOJI}`; ctx.fillText('💀', W/2, 230);
+    ctx.fillStyle = '#3d5afe'; ctx.beginPath(); ctx.arc(RETRY.x, RETRY.y, RETRY.r, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 40px system-ui'; ctx.fillText('↻', RETRY.x, RETRY.y+2);
+  }
+}
+
+// ---------- 主循环 ----------
+let last = 0, acc = 0;
+function frame(now){
+  if(!last) last = now;
+  acc += Math.min(now-last, 100); last = now;
+  while(acc >= 1000/60){ step(); keyStep(); acc -= 1000/60; }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// ---------- 输入 ----------
+// 鼠标/手指:在挡板附近按住拖动 = 移动挡板;在其他地方按住 = 瞄准(显示反弹预测线),松开发射
+function toXY(e){ const r = cv.getBoundingClientRect(); return [(e.clientX - r.left)/r.width*W, (e.clientY - r.top)/r.height*H]; }
+let dragPaddle = false, keys = {};
+function aimTo(x, y){ aimAng = clampAim(Math.atan2(Math.min(y, PADDLE_Y-20) - (PADDLE_Y-R-1), x - paddleX)); }
+cv.addEventListener('pointerdown', e=>{
+  e.preventDefault(); audio();
+  const [x, y] = toXY(e);
+  if(failT){ if((x-RETRY.x)**2 + (y-RETRY.y)**2 <= RETRY.r*RETRY.r*2.5) buildLevel(); return; }
+  try{ cv.setPointerCapture(e.pointerId); }catch(err){}
+  if(y > PADDLE_Y - 30){ dragPaddle = true; targetX = x; }
+  else if(lives > 0 && !clearT){ aiming = true; aimTo(x, y); }
+});
+cv.addEventListener('pointermove', e=>{
+  const [x, y] = toXY(e);
+  if(aiming) aimTo(x, y);
+  else if(dragPaddle || e.pointerType === 'mouse') targetX = x;
+});
+const release = ()=>{ if(aiming){ aiming = false; launch(aimAng); } dragPaddle = false; };
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', ()=>{ aiming = false; dragPaddle = false; });
+// 键盘:← → / A D 移动,↑ ↓ / W S 调整角度,按住空格瞄准、松开发射
+addEventListener('keydown', e=>{
+  keys[e.code] = true;
+  if(e.code==='Space'){ e.preventDefault(); audio(); if(failT){ buildLevel(); return; } if(lives > 0 && !clearT) aiming = true; }
+  if(e.code==='KeyM') setMuted(!muted);
+});
+addEventListener('keyup', e=>{ keys[e.code] = false; if(e.code==='Space' && aiming){ aiming = false; launch(aimAng); } });
+function keyStep(){
+  if(keys.ArrowLeft || keys.KeyA) targetX = paddleX - 12;
+  if(keys.ArrowRight || keys.KeyD) targetX = paddleX + 12;
+  if(keys.ArrowUp || keys.KeyW) aimAng = clampAim(aimAng - 0.012);
+  if(keys.ArrowDown || keys.KeyS) aimAng = clampAim(aimAng + 0.012);
+}
+document.getElementById('snd').onclick = e=>{ e.stopPropagation(); setMuted(!muted); };
+setMuted(muted);
+
+buildLevel();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
