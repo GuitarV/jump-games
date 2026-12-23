@@ -67,6 +67,7 @@
   </div>
   <div id="menu" class="panel">
     <button id="bJBack" class="btn gray back">⬅</button>
+    <button id="bSound" class="btn gray back" style="left:auto;right:4%">🔊</button>
     <div class="logo">🐸</div>
     <div class="title">跳跳乐</div>
     <button id="bSingle" class="btn wide"><span class="ic">🎮</span><span>单人模式<small id="bestSingle"></small></span></button>
@@ -107,6 +108,7 @@
     <div class="logo">⏸</div>
     <button id="bResume" class="btn wide"><span class="ic">▶</span></button>
     <button id="bHome" class="btn red wide"><span class="ic">🏠</span></button>
+    <button id="bSound2" class="btn gray">🔊</button>
     <div id="pauseNote"></div>
   </div>
 </div>
@@ -304,7 +306,7 @@ const $ = id => document.getElementById(id);
 const W = 400, H = 600, PW = 64, PH = 12, SIZE = 30;
 const G = 0.4, JUMP = -11.5, SPEED = 5, STEP = 1000/60;
 const INV_MAX = 360;      // 无敌持续帧数(约 6 秒)
-const WARP_FRAMES = 55;   // 传送门飞行帧数
+const SPRING_V = -19.5;   // 弹簧起跳速度(普通 -11.5)
 const RESPAWN = 180;      // 合作模式复活等待(3 秒)
 
 // ---------- 全局状态 ----------
@@ -317,6 +319,55 @@ let keys = {}, touchDir = 0;
 let peer = null, conn = null, isHost = false, roomMode = 'versus';
 let paused = false, menuBtnVis = false, everOpen = false;
 let app = 'hub';      // hub | jump | gomoku
+
+
+// ---------- 音效(Web Audio 合成,不需要音频文件) ----------
+let actx = null, muted = localStorage.getItem('jump_mute') === '1';
+function audio(){
+  if(!actx){ const AC = globalThis.AudioContext || globalThis.webkitAudioContext; if(!AC) return null; actx = new AC(); }
+  if(actx.state === 'suspended') actx.resume();
+  return actx;
+}
+function tone(type, f0, f1, dur, vol, delay){
+  const a = audio(); if(!a) return;
+  const t = a.currentTime + (delay||0), o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t);
+  if(f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t+dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+dur+0.02);
+}
+function noise(dur, vol, freq){
+  const a = audio(); if(!a) return;
+  const n = Math.floor(a.sampleRate*dur), buf = a.createBuffer(1, n, a.sampleRate), ch = buf.getChannelData(0);
+  for(let i=0;i<n;i++) ch[i] = (Math.random()*2-1)*(1-i/n);
+  const src = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+  src.buffer = buf; f.type = 'bandpass'; f.frequency.value = freq; g.gain.value = vol;
+  src.connect(f); f.connect(g); g.connect(a.destination); src.start();
+}
+function sfx(name){
+  if(muted || app!=='jump') return;
+  try{
+    switch(name){
+      case 'jump':    tone('sine', 320, 620, 0.12, 0.12); break;
+      case 'spring':  tone('triangle', 180, 1100, 0.35, 0.22); tone('sine', 360, 1400, 0.3, 0.08, 0.04); break;
+      case 'star':    [784,988,1175,1568].forEach((f,i)=>tone('square', f, f, 0.09, 0.07, i*0.07)); break;
+      case 'break':   noise(0.18, 0.5, 900); tone('square', 220, 90, 0.12, 0.06); break;
+      case 'stomp':   tone('square', 520, 140, 0.16, 0.12); noise(0.08, 0.3, 2000); break;
+      case 'die':     tone('sawtooth', 620, 70, 0.6, 0.12); break;
+      case 'respawn': [523,659,784].forEach((f,i)=>tone('triangle', f, f, 0.1, 0.12, i*0.08)); break;
+      case 'beep':    tone('square', 440, 440, 0.12, 0.08); break;
+      case 'go':      tone('square', 880, 880, 0.25, 0.09); break;
+      case 'win':     [523,659,784,1047,784,1047].forEach((f,i)=>tone('square', f, f, 0.14, 0.08, i*0.12)); break;
+      case 'lose':    [392,330,262,196].forEach((f,i)=>tone('triangle', f, f, 0.22, 0.12, i*0.18)); break;
+      case 'over':    [330,262,196].forEach((f,i)=>tone('triangle', f, f, 0.2, 0.1, i*0.16)); break;
+    }
+  }catch(e){}
+}
+function setMuted(v){
+  muted = v; localStorage.setItem('jump_mute', v ? '1' : '0');
+  ['bSound','bSound2'].forEach(id=>{ const b = $(id); if(b) b.textContent = v ? '🔇' : '🔊'; });
+  if(!v){ audio(); }
+}
 
 // ---------- 确定性随机:联机双方用同一个种子生成同一张地图 ----------
 function mulberry32(a){
@@ -353,7 +404,7 @@ function genUp(){
     const p = mkPlat(x, genY, type, spd, ph);
     if(type==='moving') p.x = movingX(p,0);
     plats.push(p);
-    if(type==='normal' && nh>=150 && rng()<0.09) items.push({id: genId++, p, kind: rng()<0.6 ? 'star' : 'portal'});
+    if(type==='normal' && nh>=150 && rng()<0.09) items.push({id: genId++, p, kind: rng()<0.45 ? 'star' : 'spring', t: -99});
     if(nh>=500 && rng() < 0.08+0.18*d) plats.push(mkPlat(rng()*(W-PW), genY+25+rng()*20, 'fragile', 0, 0));
     if(nh>=4500 && rng() < 0.05+0.13*d){
       const ex = 40 + rng()*(W-120);
@@ -382,6 +433,7 @@ function startMatch(seed, md){
   best = +localStorage.getItem(mode==='coop' ? 'jump_best_coop' : 'jump_best') || 0;
   newBest = false; result = ''; waiting = false;
   cd = mode==='single' ? 0 : 180;
+  if(cd) sfx('beep');
   phase = cd ? 'countdown' : 'play';
   paused = false;
   showPanel(null);
@@ -394,7 +446,7 @@ const shownScore = () => mode==='coop' ? teamScore() : myScore();
 
 // ---------- 每帧逻辑(固定 60Hz) ----------
 function step(){
-  if(phase==='countdown'){ if(--cd <= 0) phase = 'play'; return; }
+  if(phase==='countdown'){ cd--; if(cd<=0){ phase = 'play'; sfx('go'); } else if(cd%60===0) sfx('beep'); return; }
   if(phase!=='play') return;
   if(paused && mode==='single') return;
   tick++;
@@ -411,7 +463,7 @@ function step(){
   enemies = enemies.filter(e=>e.y < camY+H+60);
   genUp();
 
-  if(conn && tick%2===0) send({t:'s', x:me.x, y:me.y, vx:me.vx, inv:me.inv, w:me.warp, b:me.bonus, sc:myScore(), a:me.alive?1:0});
+  if(conn && tick%2===0) send({t:'s', x:me.x, y:me.y, vx:me.vx, vy:me.vy, inv:me.inv, w:me.warp, b:me.bonus, sc:myScore(), a:me.alive?1:0});
 }
 
 function removeLocal(kind,id){
@@ -445,8 +497,12 @@ function movePlayer(){
     const bottom = me.y + SIZE;
     for(const p of plats){
       if(prevBottom <= p.y+2 && bottom >= p.y && me.x+SIZE-6 > p.x && me.x+6 < p.x+PW){
-        if(p.type==='fragile') consume('p', p.id);
-        else { me.vy = JUMP; me.y = p.y - SIZE; me.drift = p.type==='conveyor' ? p.spd*1.8 : 0; }
+        if(p.type==='fragile'){ consume('p', p.id); sfx('break'); }
+        else {
+          me.y = p.y - SIZE; me.drift = p.type==='conveyor' ? p.spd*1.8 : 0;
+          const sp = items.find(it=>it.p===p && it.kind==='spring' && me.x+SIZE > p.x+PW/2-16 && me.x < p.x+PW/2+16);
+          if(sp){ me.vy = SPRING_V; sp.t = tick; sfx('spring'); } else { me.vy = JUMP; sfx('jump'); }
+        }
         break;
       }
     }
@@ -454,16 +510,16 @@ function movePlayer(){
 
   for(const it of items.slice()){
     const ix = it.p.x+PW/2-12, iy = it.p.y-28;
-    if(me.x+SIZE > ix && me.x < ix+24 && me.y+SIZE > iy && me.y < iy+24){
-      if(it.kind==='star') me.inv = INV_MAX; else me.warp = WARP_FRAMES;
+    if(it.kind==='star' && me.x+SIZE > ix && me.x < ix+24 && me.y+SIZE > iy && me.y < iy+24){
+      me.inv = INV_MAX; sfx('star');
       consume('i', it.id);
     }
   }
 
   for(const e of enemies.slice()){
     if(me.x+SIZE-5 > e.x && me.x+5 < e.x+e.w && me.y+SIZE > e.y && me.y < e.y+e.h){
-      if(me.inv>0 || me.warp>0){ consume('e', e.id); me.bonus += 100; }
-      else if(me.vy > 0 && prevBottom <= e.y+10){ consume('e', e.id); me.vy = JUMP; me.bonus += 100; }
+      if(me.inv>0 || me.warp>0){ consume('e', e.id); me.bonus += 100; sfx('stomp'); }
+      else if(me.vy > 0 && prevBottom <= e.y+10){ consume('e', e.id); me.vy = JUMP; me.bonus += 100; sfx('stomp'); }
       else { me.y = camY + H + 1; }
       break;
     }
@@ -480,16 +536,17 @@ function updateCamera(){
 }
 
 function respawnStep(){
-  if(other.gone || !other.alive || other.warp > 0) return;   // 队友在传送门飞行时先等待
+  if(other.gone || !other.alive) return;
   if(--me.respawn <= 0){
     me.x = other.x; me.y = other.y; me.vx = 0; me.vy = JUMP; me.drift = 0; me.warp = 0;
-    me.inv = 120; me.alive = true;
+    me.inv = 120; me.alive = true; sfx('respawn');
     send({t:'alive'});
   }
 }
 
 function finish(res){
   phase = 'over'; result = res;
+  if(res==='win') sfx('win'); else if(res==='lose' || res==='draw') sfx('lose'); else setTimeout(()=>sfx('over'), 350);
   if(mode!=='versus'){
     const sc = shownScore();
     if(sc > best){ best = sc; newBest = true; localStorage.setItem(mode==='coop' ? 'jump_best_coop' : 'jump_best', best); }
@@ -497,7 +554,7 @@ function finish(res){
 }
 
 function die(){
-  me.alive = false;
+  me.alive = false; sfx('die');
   send({t:'dead'});
   if(mode==='single') finish('over');
   else if(mode==='versus') finish('lose');
@@ -516,7 +573,7 @@ function onData(m){
     case 's':
       if(!other) break;
       if(other.tx===undefined || Math.abs(m.x-other.x)>W/2 || Math.abs(m.y-other.y)>200){ other.x = m.x; other.y = m.y; }
-      other.tx = m.x; other.ty = m.y; other.vx = m.vx; other.inv = m.inv; other.warp = m.w;
+      other.tx = m.x; other.ty = m.y; other.vx = m.vx; other.vy = m.vy||0; other.inv = m.inv; other.warp = m.w;
       other.bonus = m.b; other.sc = m.sc; other.alive = !!m.a;
       break;
     case 'alive': if(other) other.alive = true; break;
@@ -647,31 +704,30 @@ function lobbyMsg(t){ $('lobbyMsg').textContent = t; }
 function lobbyIcon(t){ $('lobbyIcon').textContent = t; $('lobbyIcon').classList.toggle('wait', t==='⏳'); }
 
 
-// ---------- 分层背景 ----------
+// ---------- 分层背景(平面风格) ----------
 // 高度 h 对应的阶段:0 城市地面 / 1500 天空 / 4000 云层 / 7000 宇宙 / 11000 外星
-const SKY = [   // [高度, 顶部颜色, 底部颜色]
-  [0,     [110,190,245], [205,236,255]],
-  [1500,  [ 70,150,235], [170,215,250]],
-  [4000,  [ 95,135,205], [215,225,245]],
-  [7000,  [ 20, 30, 80], [ 70, 60,130]],
-  [9000,  [  6,  8, 30], [ 22, 18, 60]],
-  [11000, [ 14,  4, 36], [ 50, 10, 70]],
-  [14000, [  4, 20, 30], [ 20, 70, 60]]
+const SKY = [   // [高度, 天空颜色]
+  [0,     [120,196,240]],
+  [1500,  [ 88,170,235]],
+  [4000,  [150,180,220]],
+  [7000,  [ 40, 44,100]],
+  [9000,  [ 14, 16, 42]],
+  [11000, [ 30, 12, 52]],
+  [14000, [ 10, 32, 40]]
 ];
 const sstep = (a,b,x)=>{ const t = Math.max(0, Math.min(1,(x-a)/(b-a))); return t*t*(3-2*t); };
 function skyAt(h){
   let i = 0; while(i < SKY.length-2 && h > SKY[i+1][0]) i++;
   const A = SKY[i], B = SKY[i+1], t = sstep(A[0], B[0], h);
-  const mix = (a,b)=>a.map((v,k)=>Math.round(v+(b[k]-v)*t));
-  return [mix(A[1],B[1]), mix(A[2],B[2])];
+  return A[1].map((v,k)=>Math.round(v+(B[1][k]-v)*t));
 }
 function hash(n){ n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3) | 0; n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967296; }
-const STARS = Array.from({length: 140}, (_,i)=>({x: hash(i*3+1)*W, y: hash(i*3+2)*H, r: 0.5+hash(i*3+3)*1.4, tw: hash(i*7+5)*6.28}));
+const STARS = Array.from({length: 140}, (_,i)=>({x: hash(i*3+1)*W, y: hash(i*3+2)*H, r: 0.6+hash(i*3+3)*1.3, tw: hash(i*7+5)*6.28}));
+const circle = (x,y,r)=>{ ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); };
 
 function drawCloud(x, y, s, a){
   ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(s, s);
-  const g = ctx.createLinearGradient(0,-30,0,22); g.addColorStop(0,'#ffffff'); g.addColorStop(1,'#d6e4f5');
-  ctx.fillStyle = g; ctx.beginPath();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath();
   ctx.arc(-34,6,18,0,7); ctx.arc(-12,-8,24,0,7); ctx.arc(16,-12,22,0,7); ctx.arc(38,4,16,0,7);
   ctx.roundRect(-52,0,106,22,11); ctx.fill();
   ctx.restore();
@@ -679,18 +735,18 @@ function drawCloud(x, y, s, a){
 
 function drawCity(h){
   const layers = [   // [视差, 颜色, 窗户颜色, 种子, 高度系数]
-    [0.25, '#7fa6c9', null, 11, 0.8],
-    [0.5,  '#3f5f86', '#ffe9a8', 23, 1]
+    [0.25, '#8fb4d6', null, 11, 0.8],
+    [0.5,  '#46638c', '#ffe08a', 23, 1]
   ];
   for(const [par, col, win, seed, hk] of layers){
-    const base = H + h*par;            // 城市地面线随高度下移
+    const base = H + h*par;
     if(base - 260*hk > H + 10) continue;
     let x = -10, k = 0;
     while(x < W+10){
       const r1 = hash(seed*100+k), r2 = hash(seed*100+k+50);
       const bw = 34 + r1*46, bh = (70 + r2*170)*hk;
       ctx.fillStyle = col; ctx.fillRect(x, base-bh, bw-3, bh);
-      if(r1 > 0.7){ ctx.fillRect(x+bw/2-2, base-bh-14, 3, 14); }           // 天线
+      if(r1 > 0.7) ctx.fillRect(x+bw/2-2, base-bh-14, 3, 14);
       if(win){
         ctx.fillStyle = win;
         for(let wy = base-bh+10; wy < base-12; wy += 16)
@@ -699,31 +755,29 @@ function drawCity(h){
       }
       x += bw; k++;
     }
-    if(par===0.5){                       // 地面和树
-      ctx.fillStyle = '#5aa04a'; ctx.fillRect(0, base, W, H);
-      ctx.fillStyle = '#4a8c3c'; ctx.fillRect(0, base, W, 6);
+    if(par===0.5){
+      ctx.fillStyle = '#5fae4c'; ctx.fillRect(0, base, W, H);
       for(let i=0;i<9;i++){
         const tx = 20 + i*46 + hash(i+9)*14;
-        ctx.fillStyle = '#6b4a2b'; ctx.fillRect(tx-2, base-14, 4, 14);
-        ctx.fillStyle = '#3d8b3d'; ctx.beginPath(); ctx.arc(tx, base-20, 11, 0, 7); ctx.fill();
+        ctx.fillStyle = '#7a5332'; ctx.fillRect(tx-2, base-14, 4, 14);
+        ctx.fillStyle = '#3f9a42'; circle(tx, base-20, 11);
       }
     }
   }
 }
 
 function drawClouds(h){
-  // 云按 260 像素一层分块生成,视差 0.6;不同高度密度不同
   const par = 0.6, TILE = 260;
   const top = h*par + H, bot = h*par - 100;
   for(let k = Math.floor(bot/TILE); k <= Math.floor(top/TILE); k++){
-    const alt = k*TILE/par;              // 这一层对应的真实高度
+    const alt = k*TILE/par;
     const dens = sstep(600,1800,alt)*(1-sstep(8000,9500,alt)) + sstep(3500,4500,alt)*(1-sstep(6500,7500,alt))*1.5;
     const n = Math.round(dens*2.2);
     for(let i=0;i<n;i++){
       const r = hash(k*31+i*7+3), r2 = hash(k*17+i*13+5);
       const cy = H - (k*TILE + r2*TILE - h*par);
       const drift = ((r*W*2 + tick*(0.12+r2*0.25)) % (W+200)) - 100;
-      drawCloud(drift, cy, 0.6+r*0.9, 0.55+r2*0.4);
+      drawCloud(drift, cy, 0.6+r*0.9, 0.7+r2*0.3);
     }
   }
 }
@@ -731,138 +785,119 @@ function drawClouds(h){
 function drawSpace(h){
   const a = sstep(6000, 9000, h);
   if(a <= 0) return;
+  ctx.fillStyle = '#ffffff';
   for(const st of STARS){
     const y = (st.y + h*0.03) % H;
-    ctx.globalAlpha = a*(0.55+0.45*Math.sin(tick*0.05+st.tw));
-    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(st.x, y, st.r, 0, 7); ctx.fill();
+    ctx.globalAlpha = a*(0.6+0.4*Math.sin(tick*0.05+st.tw));
+    circle(st.x, y, st.r);
   }
-  ctx.globalAlpha = 1;
-  // 带环的行星,9000 高度附近经过
-  const py = H*0.35 + (h-9500)*0.08;
+  ctx.globalAlpha = a;
+  const py = H*0.35 + (h-9500)*0.08;          // 带环行星
   if(py > -120 && py < H+120){
-    ctx.save(); ctx.globalAlpha = a;
-    const g = ctx.createRadialGradient(290, py-14, 6, 300, py, 46);
-    g.addColorStop(0,'#ffd59e'); g.addColorStop(1,'#c46a3b');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(300, py, 44, 0, 7); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,230,190,.75)'; ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.ellipse(300, py, 78, 16, -0.35, 0, 7); ctx.stroke();
-    ctx.restore();
+    ctx.strokeStyle = '#f3d9a8'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.ellipse(300, py, 78, 16, -0.35, Math.PI, Math.PI*2); ctx.stroke();
+    ctx.fillStyle = '#e08a4f'; circle(300, py, 44);
+    ctx.fillStyle = '#c9703a'; ctx.fillRect(256, py-8, 88, 9);
+    ctx.beginPath(); ctx.ellipse(300, py, 78, 16, -0.35, 0, Math.PI); ctx.stroke();
   }
-  // 地球(离开大气层时在下方)
-  const ey = H - 60 + (h-7000)*0.06;          // 离开大气层时地球在下方,越飞越远
+  const ey = H - 60 + (h-7000)*0.06;          // 地球在下方,越飞越远
   if(ey < H+160 && h > 6500){
-    ctx.save(); ctx.globalAlpha = a;
-    const g = ctx.createRadialGradient(150, ey-60, 20, 200, ey, 220);
-    g.addColorStop(0,'#7fd3ff'); g.addColorStop(.6,'#2f7fd8'); g.addColorStop(1,'#123a7a');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(200, ey+80, 230, 0, 7); ctx.fill();
-    ctx.fillStyle = 'rgba(90,180,90,.8)';
-    ctx.beginPath(); ctx.ellipse(130, ey-80, 50, 22, 0.3, 0, 7); ctx.ellipse(270, ey-60, 40, 18, -0.4, 0, 7); ctx.fill();
-    ctx.restore();
+    ctx.fillStyle = '#3b82d6'; circle(200, ey+80, 230);
+    ctx.fillStyle = '#5fb35a';
+    ctx.beginPath(); ctx.ellipse(130, ey-80, 50, 22, 0.3, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(270, ey-60, 40, 18, -0.4, 0, 7); ctx.fill();
   }
+  ctx.globalAlpha = 1; ctx.lineWidth = 1;
 }
 
 function drawAliens(h){
   const a = sstep(10500, 12000, h);
   if(a <= 0) return;
-  // 外星星球
-  const py = H*0.25 + (h-13000)*0.06;
+  ctx.globalAlpha = a;
+  const py = H*0.25 + (h-13000)*0.06;         // 外星星球
   if(py > -150 && py < H+150){
-    ctx.save(); ctx.globalAlpha = a;
-    const g = ctx.createRadialGradient(80, py-20, 8, 90, py, 70);
-    g.addColorStop(0,'#c8ff9e'); g.addColorStop(1,'#3a8f4a');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(90, py, 64, 0, 7); ctx.fill();
-    ctx.fillStyle = 'rgba(30,90,40,.6)';
-    [[70,10,12],[110,-18,8],[100,30,6]].forEach(([cx,cy,r])=>{ ctx.beginPath(); ctx.arc(cx, py+cy, r, 0, 7); ctx.fill(); });
-    ctx.restore();
+    ctx.fillStyle = '#7ccf6a'; circle(90, py, 64);
+    ctx.fillStyle = '#5aaa4e';
+    [[70,10,12],[110,-18,8],[100,30,6]].forEach(([cx,cy,r])=>circle(cx, py+cy, r));
   }
-  // 飞碟
-  for(let i=0;i<3;i++){
+  for(let i=0;i<3;i++){                       // 飞碟
     const ux = ((tick*(0.4+i*0.25) + i*170) % (W+160)) - 80;
     const uy = 110 + i*150 + Math.sin(tick*0.03+i)*14;
-    ctx.save(); ctx.globalAlpha = a*0.9; ctx.translate(ux, uy); ctx.scale(0.8+i*0.15, 0.8+i*0.15);
-    ctx.fillStyle = 'rgba(150,255,190,.18)'; ctx.beginPath(); ctx.moveTo(-10,6); ctx.lineTo(10,6); ctx.lineTo(24,60); ctx.lineTo(-24,60); ctx.fill();
-    ctx.fillStyle = 'rgba(170,230,255,.85)'; ctx.beginPath(); ctx.ellipse(0,-6,12,11,0,Math.PI,0); ctx.fill();
-    ctx.fillStyle = '#7cff6b'; ctx.beginPath(); ctx.arc(0,-7,5,0,7); ctx.fill();
-    ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(-2,-8,1.3,0,7); ctx.arc(2,-8,1.3,0,7); ctx.fill();
-    const g = ctx.createLinearGradient(0,-4,0,8); g.addColorStop(0,'#d7dde8'); g.addColorStop(1,'#6b7486');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0,2,28,8,0,0,7); ctx.fill();
-    for(let k=-2;k<=2;k++){ ctx.fillStyle = (Math.floor(tick/10)+k)%2 ? '#ffeb3b' : '#ff5252'; ctx.beginPath(); ctx.arc(k*10,3,2,0,7); ctx.fill(); }
+    ctx.save(); ctx.translate(ux, uy); ctx.scale(0.8+i*0.15, 0.8+i*0.15);
+    ctx.fillStyle = 'rgba(160,255,190,.2)'; ctx.beginPath(); ctx.moveTo(-10,6); ctx.lineTo(10,6); ctx.lineTo(24,60); ctx.lineTo(-24,60); ctx.fill();
+    ctx.fillStyle = '#a8e4ff'; ctx.beginPath(); ctx.ellipse(0,-6,12,11,0,Math.PI,0); ctx.fill();
+    ctx.fillStyle = '#7cff6b'; circle(0,-7,5);
+    ctx.fillStyle = '#111'; circle(-2,-8,1.3); circle(2,-8,1.3);
+    ctx.fillStyle = '#9aa3b5'; ctx.beginPath(); ctx.ellipse(0,2,28,8,0,0,7); ctx.fill();
+    for(let k=-2;k<=2;k++){ ctx.fillStyle = (Math.floor(tick/10)+k)%2 ? '#ffeb3b' : '#ff5252'; circle(k*10,3,2); }
     ctx.restore();
   }
+  ctx.globalAlpha = 1;
 }
 
 function drawBackground(){
   const h = Math.max(0, -camY);
-  const [t, b] = skyAt(h);
-  const g = ctx.createLinearGradient(0,0,0,H);
-  g.addColorStop(0, `rgb(${t})`); g.addColorStop(1, `rgb(${b})`);
-  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
-  // 太阳:城市阶段在天上,升高后逐渐淡出
-  const sa = 1 - sstep(5000, 7500, h);
-  if(sa > 0){
-    const sy = 90 + h*0.04;
-    const sg = ctx.createRadialGradient(320, sy, 4, 320, sy, 70);
-    sg.addColorStop(0, `rgba(255,250,210,${sa})`); sg.addColorStop(.35, `rgba(255,230,140,${0.8*sa})`); sg.addColorStop(1,'rgba(255,230,140,0)');
-    ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(320, sy, 70, 0, 7); ctx.fill();
-  }
+  ctx.fillStyle = `rgb(${skyAt(h)})`; ctx.fillRect(0,0,W,H);
+  const sa = 1 - sstep(5000, 7500, h);       // 太阳
+  if(sa > 0){ ctx.globalAlpha = sa; ctx.fillStyle = '#ffe27a'; circle(320, 90 + h*0.04, 32); ctx.globalAlpha = 1; }
   drawSpace(h);
   drawAliens(h);
   drawCity(h);
   drawClouds(h);
-  // 高度提示条(右侧):城市/天空/云层/宇宙/外星
   const marks = [[0,'🏙️'],[1500,'🌤️'],[4000,'☁️'],[7000,'🌌'],[11000,'👽']];
   let cur = 0; marks.forEach((m,i)=>{ if(h >= m[0]) cur = i; });
-  ctx.globalAlpha = 0.85; ctx.font = '16px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.globalAlpha = 0.85; ctx.font = '16px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",system-ui';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(marks[cur][1], W-22, 62); ctx.globalAlpha = 1;
 }
 
 function drawMenuBg(){
-  const g = ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,'#6ebef5'); g.addColorStop(1,'#cdecff');
-  ctx.fillStyle = g; ctx.fillRect(0,0,W,H); drawCity(0);
+  ctx.fillStyle = 'rgb(120,196,240)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#ffe27a'; circle(320, 90, 32);
+  drawCity(0);
 }
 
-// ---------- 高清材质 ----------
+// ---------- 平面材质 ----------
+const PLAT_COLOR = {normal:'#5cc85a', moving:'#3d9be9', conveyor:'#f5a23a', fragile:'#a88a76'};
 function drawPlat(p){
-  const C = {normal:['#7ddc6a','#3f9b3a','#2e7a2b'], moving:['#6cc4ff','#2a7fd6','#1d5ea3'],
-             conveyor:['#ffc06a','#f08a1c','#b86510'], fragile:['#c9a98f','#8d6e63','#6d4c41']}[p.type];
-  const g = ctx.createLinearGradient(0, p.y, 0, p.y+PH);
-  g.addColorStop(0, C[0]); g.addColorStop(1, C[1]);
-  ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.beginPath(); ctx.roundRect(p.x+2, p.y+3, PW, PH, 6); ctx.fill();
-  ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(p.x, p.y, PW, PH, 6); ctx.fill();
-  ctx.strokeStyle = C[2]; ctx.lineWidth = 1.2; ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.roundRect(p.x+5, p.y+2, PW-10, 3, 1.5); ctx.fill();
-  if(p.type==='normal'){            // 草叶
-    ctx.fillStyle = '#5fc24f';
-    for(let k=6;k<PW-4;k+=9){ ctx.beginPath(); ctx.moveTo(p.x+k, p.y+1); ctx.lineTo(p.x+k+2, p.y-3); ctx.lineTo(p.x+k+4, p.y+1); ctx.fill(); }
-  }
+  ctx.fillStyle = PLAT_COLOR[p.type];
+  ctx.beginPath(); ctx.roundRect(p.x, p.y, PW, PH, 6); ctx.fill();
+}
+
+function drawSpring(it){
+  const p = it.p, cx = p.x + PW/2, top = p.y;
+  const since = tick - it.t, k = since < 10 ? 0.45 + 0.55*since/10 : 1;   // 被踩后压缩再弹回
+  const hgt = 16*k;
+  ctx.strokeStyle = '#7d8796'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(cx-7, top);
+  for(let i=1;i<=4;i++) ctx.lineTo(cx + (i%2 ? 7 : -7), top - hgt*i/4);
+  ctx.stroke(); ctx.lineWidth = 1;
+  ctx.fillStyle = '#ef5350'; ctx.beginPath(); ctx.roundRect(cx-11, top-hgt-5, 22, 5, 2); ctx.fill();
 }
 
 function drawEnemy(e){
   const cx = e.x+e.w/2, cy = e.y+e.h/2, bob = e.amp>0 ? 0 : Math.sin(tick*0.08 + e.ph)*1.5;
   ctx.save(); ctx.translate(cx, cy+bob);
-  ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.beginPath(); ctx.ellipse(1, 15, 12, 3, 0, 0, 7); ctx.fill();
-  if(e.alien){                      // 外星怪:绿色,带触角
-    ctx.strokeStyle = '#3c9a3c'; ctx.lineWidth = 2;
+  if(e.alien){
+    ctx.strokeStyle = '#3aa64a'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(-6,-10); ctx.lineTo(-10,-19); ctx.moveTo(6,-10); ctx.lineTo(10,-19); ctx.stroke();
-    ctx.fillStyle = '#d4ff6b'; ctx.beginPath(); ctx.arc(-10,-19,2.6,0,7); ctx.arc(10,-19,2.6,0,7); ctx.fill();
-  }
-  const g = ctx.createRadialGradient(-4,-6,2,0,0,16);
-  g.addColorStop(0, e.alien ? '#b6ff8a' : '#ff8a80'); g.addColorStop(1, e.alien ? '#2e9e44' : '#c62828');
-  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, e.w/2, e.h/2, 0, 0, 7); ctx.fill();
-  ctx.strokeStyle = e.alien ? '#1d6b2c' : '#8e1b1b'; ctx.lineWidth = 1.4; ctx.stroke();
-  if(!e.alien){                     // 尖角
-    ctx.fillStyle = '#8e1b1b';
-    ctx.beginPath(); ctx.moveTo(-9,-9); ctx.lineTo(-6,-17); ctx.lineTo(-2,-11); ctx.moveTo(9,-9); ctx.lineTo(6,-17); ctx.lineTo(2,-11); ctx.fill();
-  }
-  ctx.fillStyle = '#fff';
-  if(e.alien){ ctx.beginPath(); ctx.ellipse(0,-2,7,6,0,0,7); ctx.fill(); ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(0,-1,3,0,7); ctx.fill(); }
-  else {
-    ctx.beginPath(); ctx.arc(-5,-2,4.2,0,7); ctx.arc(5,-2,4.2,0,7); ctx.fill();
-    ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(-4.5,-1,2,0,7); ctx.arc(4.5,-1,2,0,7); ctx.fill();
+    ctx.fillStyle = '#d4ff6b'; circle(-10,-19,2.6); circle(10,-19,2.6);
+    ctx.fillStyle = '#4cc35a'; ctx.beginPath(); ctx.ellipse(0, 0, e.w/2, e.h/2, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(0,-2,7,6,0,0,7); ctx.fill();
+    ctx.fillStyle = '#111'; circle(0,-1,3);
+  } else {
+    ctx.fillStyle = '#b71c1c';
+    ctx.beginPath(); ctx.moveTo(-10,-8); ctx.lineTo(-6,-17); ctx.lineTo(-2,-11); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(10,-8); ctx.lineTo(6,-17); ctx.lineTo(2,-11); ctx.fill();
+    ctx.fillStyle = '#e53935'; ctx.beginPath(); ctx.ellipse(0, 0, e.w/2, e.h/2, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; circle(-5,-2,4.2); circle(5,-2,4.2);
+    ctx.fillStyle = '#111'; circle(-4.5,-1,2); circle(4.5,-1,2);
     ctx.strokeStyle = '#111'; ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.moveTo(-10,-8); ctx.lineTo(-2,-5); ctx.moveTo(10,-8); ctx.lineTo(2,-5); ctx.stroke();
   }
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(-5,6); ctx.lineTo(-3,9); ctx.lineTo(-1,6); ctx.moveTo(1,6); ctx.lineTo(3,9); ctx.lineTo(5,6); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.moveTo(-5,6); ctx.lineTo(-3,9); ctx.lineTo(-1,6); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(1,6); ctx.lineTo(3,9); ctx.lineTo(5,6); ctx.fill();
   ctx.restore();
 }
 
@@ -877,37 +912,30 @@ function drawStar(cx,cy,R,r){
   ctx.closePath(); ctx.fill();
 }
 
+const EMOJI_FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+const FACES = {me: ['😀','😄','😮','😎','🤩'], other: ['🙂','😃','😯','😎','🤩']};
+function heroFace(p, set){
+  const f = FACES[set];
+  if(p.vy < -15) return f[4];          // 弹簧起飞
+  if(p.inv > 0) return f[3];           // 无敌
+  if(p.vy < -4) return f[1];           // 上升
+  if(p.vy > 6) return f[2];            // 下落
+  return f[0];
+}
 function drawFrog(p, color, alpha){
-  const {x,y} = p;
+  const cx = p.x + SIZE/2, cy = p.y + SIZE/2, mine = p===me;
   const flicker = p.inv>0 && p.inv<60 && Math.floor(tick/4)%2;
   ctx.save(); ctx.globalAlpha = alpha;
-  if(p.warp>0){
-    for(let i=1;i<=5;i++){ ctx.fillStyle = `rgba(171,71,188,${0.35-i*0.06})`; ctx.beginPath(); ctx.roundRect(x, y+i*14, SIZE, SIZE, 9); ctx.fill(); }
-    ctx.fillStyle = 'rgba(206,147,216,.45)'; ctx.beginPath(); ctx.arc(x+SIZE/2,y+SIZE/2,28,0,7); ctx.fill();
-  } else if(p.inv>0 && !flicker){
-    ctx.fillStyle = `hsla(${tick*8%360},95%,60%,.35)`;
-    ctx.beginPath(); ctx.arc(x+SIZE/2,y+SIZE/2,26+Math.sin(tick*0.3)*2,0,7); ctx.fill();
+  if(p.inv>0 && !flicker){              // 无敌:彩色圆环
+    ctx.strokeStyle = `hsl(${tick*8%360},90%,60%)`; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cx, cy, 21, 0, Math.PI*2); ctx.stroke();
   }
-  const body = p.inv>0 ? `hsl(${tick*8%360},80%,65%)` : color;
-  const bg = ctx.createLinearGradient(x, y, x, y+SIZE);
-  bg.addColorStop(0, p.inv>0 ? body : '#ffffff'); bg.addColorStop(0.18, body); bg.addColorStop(1, p.inv>0 ? body : 'rgba(0,0,0,.25)');
-  ctx.fillStyle = 'rgba(0,0,0,.15)'; ctx.beginPath(); ctx.ellipse(x+SIZE/2, y+SIZE+3, 13, 3, 0, 0, 7); ctx.fill();
-  ctx.fillStyle = body; ctx.beginPath(); ctx.roundRect(x, y, SIZE, SIZE, 10); ctx.fill();
-  ctx.fillStyle = bg; ctx.globalAlpha *= 0.35; ctx.beginPath(); ctx.roundRect(x, y, SIZE, SIZE, 10); ctx.fill(); ctx.globalAlpha = alpha;
-  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(x, y, SIZE, SIZE, 10); ctx.stroke();
-  // 脚
-  ctx.fillStyle = body; ctx.beginPath(); ctx.ellipse(x+6, y+SIZE, 6, 3, 0, 0, 7); ctx.ellipse(x+SIZE-6, y+SIZE, 6, 3, 0, 0, 7); ctx.fill();
-  // 眼睛
-  ctx.fillStyle = '#fff'; ctx.strokeStyle = 'rgba(0,0,0,.3)'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.arc(x+9,y+9,5.5,0,7); ctx.arc(x+21,y+9,5.5,0,7); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#1b1b1b';
-  const lx = p.vx>0?1.6:p.vx<0?-1.6:0, ly = p.vy<0 ? -1 : 0.6;
-  ctx.beginPath(); ctx.arc(x+9+lx,y+9+ly,2.6,0,7); ctx.arc(x+21+lx,y+9+ly,2.6,0,7); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x+8+lx,y+8+ly,0.9,0,7); ctx.arc(x+20+lx,y+8+ly,0.9,0,7); ctx.fill();
-  // 腮红和嘴
-  ctx.fillStyle = 'rgba(255,120,140,.45)'; ctx.beginPath(); ctx.ellipse(x+5,y+18,3,2,0,0,7); ctx.ellipse(x+25,y+18,3,2,0,0,7); ctx.fill();
-  ctx.strokeStyle = '#1b1b1b'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.arc(x+15, y+17, 5, 0.2*Math.PI, 0.8*Math.PI); ctx.stroke(); ctx.lineCap = 'butt';
+  if(!mine){                            // 队友/对手:蓝色圆底,便于区分
+    ctx.fillStyle = color; ctx.globalAlpha = alpha*0.55; circle(cx, cy, 18); ctx.globalAlpha = alpha;
+  }
+  ctx.translate(cx, cy);
+  ctx.font = `32px ${EMOJI_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(heroFace(p, mine ? 'me' : 'other'), 0, 2);
   ctx.restore();
 }
 
@@ -925,24 +953,14 @@ function drawWorld(){
       ctx.stroke(); ctx.lineWidth = 1;
     }
     if(p.type==='fragile'){
-      ctx.strokeStyle = '#5d4037'; ctx.beginPath();
-      ctx.moveTo(p.x+PW*0.4,p.y); ctx.lineTo(p.x+PW*0.5,p.y+PH); ctx.stroke();
+      ctx.strokeStyle = '#6d5243'; ctx.lineWidth = 2; ctx.beginPath();
+      ctx.moveTo(p.x+PW*0.38,p.y); ctx.lineTo(p.x+PW*0.5,p.y+PH*0.55); ctx.lineTo(p.x+PW*0.44,p.y+PH); ctx.stroke(); ctx.lineWidth = 1;
     }
   });
   items.forEach(it=>{
+    if(it.kind==='spring'){ drawSpring(it); return; }
     const cx = it.p.x+PW/2, cy = it.p.y-16 + Math.sin(tick*0.1)*2;
-    if(it.kind==='star'){
-      ctx.fillStyle = '#ffd54a'; drawStar(cx,cy,12,5.5);
-      ctx.fillStyle = '#fff3b0'; drawStar(cx,cy,6,2.8);
-    } else {
-      ctx.save(); ctx.translate(cx,cy);
-      ctx.fillStyle = '#6a1b9a'; ctx.beginPath(); ctx.ellipse(0,0,9,14,0,0,7); ctx.fill();
-      ctx.strokeStyle = '#ce93d8'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.ellipse(0,0,6,10,0,tick*0.15,tick*0.15+4.4); ctx.stroke();
-      ctx.strokeStyle = '#e1bee7';
-      ctx.beginPath(); ctx.ellipse(0,0,3,6,0,-tick*0.2,-tick*0.2+4); ctx.stroke();
-      ctx.lineWidth = 1; ctx.restore();
-    }
+    ctx.fillStyle = '#ffc93c'; drawStar(cx,cy,12,5.5);
   });
   enemies.forEach(drawEnemy);
   if(mode!=='single' && other.alive && !other.gone) drawFrog(other, '#64b5f6', mode==='versus' ? 0.6 : 1);
@@ -1063,6 +1081,7 @@ addEventListener('keydown', e=>{
     return;
   }
   if(e.key==='Escape' || e.key==='p' || e.key==='P'){ togglePause(); return; }
+  if(e.key==='m' || e.key==='M'){ setMuted(!muted); return; }
   keys[e.key] = true;
   if(e.key.startsWith('Arrow') || e.key===' ') e.preventDefault();
   if((e.key===' ' || e.key==='Enter') && phase==='over') restartRequest();
@@ -1086,6 +1105,10 @@ $('bJoin').onclick = ()=>joinRoom($('code').value.trim());
 $('bBack').onclick = toMenu;
 $('bMenu').onclick = openPause;
 $('bResume').onclick = closePause;
+$('bSound').onclick = ()=>setMuted(!muted);
+$('bSound2').onclick = ()=>setMuted(!muted);
+setMuted(muted);
+['pointerdown','keydown'].forEach(n=>addEventListener(n, ()=>{ if(!muted && app==='jump') audio(); }, {once:true}));
 $('bHome').onclick = toMenu;
 $('roomCode').onclick = ()=>{ const t = $('roomCode').textContent; if(t && navigator.clipboard) navigator.clipboard.writeText(t).then(()=>lobbyMsg('已复制')); };
 $('code').addEventListener('input', ()=>{ $('code').value = $('code').value.replace(/\D/g,''); });
