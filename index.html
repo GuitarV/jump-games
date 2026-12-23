@@ -956,18 +956,26 @@ function heroFace(p, set){
   if(p.vy > 6) return f[2];            // 下落
   return f[0];
 }
+const ME_COLOR = '#ffd23f', MATE_COLOR = '#2f8cff';
 function drawFrog(p, color, alpha){
-  const cx = p.x + SIZE/2, cy = p.y + SIZE/2, mine = p===me;
+  const cx = p.x + SIZE/2, cy = p.y + SIZE/2, mine = p===me, multi = mode!=='single';
   const flicker = p.inv>0 && p.inv<60 && Math.floor(tick/4)%2;
   ctx.save(); ctx.globalAlpha = alpha;
+  if(!mine){                            // 队友/对手:蓝色实心圆底 + 蓝色外圈,整体缩小一点
+    ctx.fillStyle = MATE_COLOR; circle(cx, cy, 19);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, 19, 0, Math.PI*2); ctx.stroke();
+  } else if(multi){                     // 联机时自己:黄色粗外圈 + 头顶跳动的黄色箭头
+    ctx.strokeStyle = ME_COLOR; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(cx, cy, 20, 0, Math.PI*2); ctx.stroke();
+    const ay = p.y - 14 + Math.sin(tick*0.15)*3;
+    ctx.fillStyle = ME_COLOR; ctx.strokeStyle = '#14202e'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx-9, ay-10); ctx.lineTo(cx+9, ay-10); ctx.lineTo(cx, ay); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
   if((p.inv>0 && !flicker) || p.sprung){   // 无敌/弹簧冲刺:彩色圆环
     ctx.strokeStyle = `hsl(${tick*8%360},90%,60%)`; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(cx, cy, 21, 0, Math.PI*2); ctx.stroke();
-  }
-  if(!mine){                            // 队友/对手:蓝色圆底,便于区分
-    ctx.fillStyle = color; ctx.globalAlpha = alpha*0.55; circle(cx, cy, 18); ctx.globalAlpha = alpha;
+    ctx.beginPath(); ctx.arc(cx, cy, 25, 0, Math.PI*2); ctx.stroke();
   }
   ctx.translate(cx, cy);
+  if(!mine) ctx.scale(0.82, 0.82);
   ctx.font = `32px ${EMOJI_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(heroFace(p, mine ? 'me' : 'other'), 0, 2);
   ctx.restore();
@@ -996,7 +1004,7 @@ function drawWorld(){
     ctx.fillStyle = '#ffc93c'; drawStar(cx,cy,12,5.5); ctx.strokeStyle = PLAT_EDGE; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
   });
   enemies.forEach(drawEnemy);
-  if(mode!=='single' && other.alive && !other.gone) drawFrog(other, '#64b5f6', mode==='versus' ? 0.6 : 1);
+  if(mode!=='single' && other.alive && !other.gone) drawFrog(other, MATE_COLOR, mode==='versus' ? 0.55 : 0.9);
   if(me.alive) drawFrog(me, '#7ed957', 1);
 }
 
@@ -1015,7 +1023,7 @@ function draw(){
   // 队友/对手在屏幕外时的方向提示
   if(mode!=='single' && other.alive && !other.gone){
     const sy = other.y - camY, ox = Math.max(18, Math.min(W-18, other.x+SIZE/2));
-    ctx.fillStyle = '#64b5f6';
+    ctx.fillStyle = MATE_COLOR;
     if(sy < 0){ ctx.beginPath(); ctx.moveTo(ox,56); ctx.lineTo(ox-9,72); ctx.lineTo(ox+9,72); ctx.fill(); }
     else if(sy > H){ ctx.beginPath(); ctx.moveTo(ox,H-8); ctx.lineTo(ox-9,H-24); ctx.lineTo(ox+9,H-24); ctx.fill(); }
   }
@@ -1025,8 +1033,13 @@ function draw(){
   ctx.fillStyle = 'rgba(17,26,46,.72)';
   pill(10,10,112,32); pill(W-122,10,112,32);
   ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui';
+  if(mode!=='single'){
+    ctx.strokeStyle = ME_COLOR; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(10,10,112,32,16); ctx.stroke();
+    if(mode==='versus'){ ctx.fillStyle = MATE_COLOR; pill(W-122,10,112,32); }
+    ctx.lineWidth = 1; ctx.fillStyle = '#fff';
+  }
   ctx.textAlign = 'left';  ctx.fillText('⭐ '+shownScore(), 22, 27);
-  ctx.textAlign = 'right'; ctx.fillText(mode==='versus' ? '👤 '+other.sc : '🏆 '+best, W-22, 27);
+  ctx.textAlign = 'right'; ctx.fillText(mode==='versus' ? FACES.other[0]+' '+other.sc : '🏆 '+best, W-22, 27);
   if(mode!=='single' && other.gone){ ctx.textAlign='center'; ctx.fillText('🔌', W/2, 84); }
   if(me.inv > 0 && me.alive){
     ctx.fillStyle = 'rgba(17,26,46,.72)'; pill(W/2-50, 50, 100, 12);
