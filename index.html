@@ -140,7 +140,8 @@
   ], sdpSemantics: 'unified-plan'};
   const DIRECT_TIMEOUT = 7000;    // 直连超过这个时间还没通就切换到中转
   const RELAY_TIMEOUT = 22000;
-  const SEND_GAP = 66;            // 中转通道上位置同步消息(t:'s')最多每 66ms 一条
+  const SEND_GAP = 140;           // 中转通道上位置同步消息(t:'s')最多每 140ms 一条(约 7 条/秒)
+  const RATE = 8, BURST = 20;     // 每个连接总发送速率上限(条/秒)和突发量,低于服务器约 11 条/秒的限流
 
   const rid = () => Math.random().toString(36).slice(2, 10);
   const status = t => { try{ if(G.onNetStatus) G.onNetStatus(t); }catch(e){} };
@@ -156,8 +157,9 @@
     constructor(tp, dst){ super(); this.tp = tp; this.dst = dst; this.open = false; this.lastRx = Date.now(); this.lastS = 0; }
     send(m){
       if(!this.open) return;
-      if(m && m.t === 's'){ const n = Date.now(); if(n - this.lastS < SEND_GAP) return; this.lastS = n; }
-      this.tp._tx(this.dst, {k: 'd', m});
+      const pos = m && m.t === 's';
+      if(pos){ const n = Date.now(); if(n - this.lastS < SEND_GAP) return; this.lastS = n; }
+      this.tp._tx(this.dst, {k: 'd', m}, pos);
     }
     close(){ if(!this.open) return; this.tp._tx(this.dst, {k: 'bye'}); this._down(); }
     _down(){ if(!this.open) return; this.open = false; this.emit('close'); }
@@ -176,17 +178,38 @@
         this.conns.forEach(c => {
           if(!c.open) return;
           this._tx(c.dst, {k: 'p'});
-          if(Date.now() - c.lastRx > 12000) c._down();
+          if(Date.now() - c.lastRx > 25000) c._down();   // 后台标签页的定时器会被浏览器降频,留足余量
         });
       }, 4000);
     }
-    _raw(o){ if(this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
-    // 心跳用服务器认可的 HEARTBEAT 类型
+    // 公共信令服务器有限流:每个连接持续超过约 11 条/秒就会被服务器主动断开
+    // (实测 15 条/秒约 60~85 秒后断开,33 条/秒约 10 秒断开,6.7 条/秒长时间正常)。
+    // 这里用令牌桶把发送速率压在 RATE 以下:位置消息超额时直接丢弃,其它消息排队稍后发。
+    _raw(o, droppable){
+      if(this.ws.readyState !== 1) return;
+      const now = Date.now();
+      this.tokens = Math.min(BURST, (this.tokens === undefined ? BURST : this.tokens) + (now - (this.tLast || now)) / 1000 * RATE);
+      this.tLast = now;
+      if(this.queue && this.queue.length){ if(!droppable) this.queue.push(o); this._flush(); return; }
+      if(this.tokens >= 1){ this.tokens -= 1; this.ws.send(JSON.stringify(o)); return; }
+      if(droppable) return;
+      (this.queue = this.queue || []).push(o); this._flush();
+    }
+    _flush(){
+      if(this.flushT) return;
+      this.flushT = setTimeout(() => {
+        this.flushT = null;
+        const q = this.queue; if(!q || !q.length) return;
+        const o = q.shift(); this.tokens = Math.max(0, (this.tokens || 0) - 1);
+        if(this.ws.readyState === 1) this.ws.send(JSON.stringify(o));
+        if(q.length) this._flush();
+      }, 1000 / RATE);
+    }
     // 信令服务器只转发格式合法的 ICE candidate,所以把数据编码进 candidate 字符串里
-    _tx(dst, payload){
+    _tx(dst, payload, droppable){
       this._raw({type: 'CANDIDATE', dst, payload: {
         candidate: {candidate: JSON.stringify(payload), sdpMid: '0', sdpMLineIndex: 0},
-        type: 'data', connectionId: 'dc_relay'}});
+        type: 'data', connectionId: 'dc_relay'}}, droppable);
     }
     _rx(data){
       let msg; try{ msg = JSON.parse(data); }catch(e){ return; }
