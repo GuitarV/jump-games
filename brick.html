@@ -29,14 +29,14 @@ const R = 3, SPEED = 6.6, SUB = 6;                        // 球半径、速度(
 const LIVES = 5;                                          // 每关 5 条命:可以发球 5 次,场上没球时才能发下一次
 const MAX_ALL = 40;                                       // 道具加球后总球数上限
 const PIERCE = 1;                                         // 打碎 1 块砖后可继续穿过,第 2 块才反弹
-const DROP_P = 1/200, X2_SHARE = 0.25;                    // 每块砖掉道具的概率;其中 ×2 的占比
+const DROP_P = 1/200, X2_SHARE = 0.35;                    // 每块砖掉道具的概率;其中 ×2 的占比
 // 砖块等级:1 绿 / 2 蓝 / 3 粉 / 4 红,数字就是要打几次
 const TIER = [null, ['#2ecc5a','#27b84f'], ['#2f7cf6','#2a6fe0'], ['#ff5fb3','#f04fa3'], ['#e8283a','#d01f30']];
-const WALL_COLOR = '#e8ecf5';
+const WALL_COLOR = '#e8ecf5', FILL_COLOR = '#2a3253';
 const DPR = (()=>{ try{ const v = (devicePixelRatio||1) * Math.min(innerHeight*0.96, innerWidth*1.5) / H; return Math.min(3, Math.max(1.5, v)); }catch(e){ return 2; } })();
 cv.width = W*DPR; cv.height = H*DPR;
 
-// 网格:0 空 / 1 砖 / 2 墙;hp 为砖块剩余次数
+// 网格:0 空 / 1 砖 / 2 墙(白色轮廓) / 3 填充墙(深色,同样会反弹);hp 为砖块剩余次数
 let grid, hp, ins, corr, layer, lctx, dryHits = [];
 let balls = [], parts = [], drops = [];
 let level = 1, total = 0, left = 0, broken = 0, tick = 0, clearT = 0, failT = 0, cd = 0, lives = LIVES;
@@ -84,7 +84,7 @@ function tierAt(x, y, seed){
 function paintCell(i){
   const x = (i%COLS)*CELL, y = TOP + Math.floor(i/COLS)*CELL;
   lctx.clearRect(x-0.3, y-0.3, CELL+0.6, CELL+0.6);
-  if(grid[i]===2){ lctx.fillStyle = WALL_COLOR; lctx.fillRect(x-0.2, y-0.2, CELL+0.4, CELL+0.4); }
+  if(grid[i]>=2){ lctx.fillStyle = grid[i]===2 ? WALL_COLOR : FILL_COLOR; lctx.fillRect(x-0.2, y-0.2, CELL+0.4, CELL+0.4); }
   else if(grid[i]===1){ const cx = i%COLS, cy = Math.floor(i/COLS); lctx.fillStyle = TIER[hp[i]][(cx+cy)&1]; lctx.fillRect(x, y, CELL-0.6, CELL-0.6); }
 }
 
@@ -128,6 +128,10 @@ function buildLevel(){
   if(E.shield){
     const sy = endY + 4;
     if(sy < ROWS) for(let x=Math.max(0,cx-7); x<Math.min(COLS,cx+cw+7); x++) grid[sy*COLS+x] = 2;
+  }
+  for(let y=0;y<endY;y++) for(let x=0;x<COLS;x++){
+    const i = y*COLS+x;
+    if(!ins[i] && !corr[i] && !grid[i]) grid[i] = 3;
   }
   mouthX = (cx + cw/2)*CELL; mouthY = TOP + endY*CELL;
   // 容器内部铺满砖块,隔板为墙
@@ -200,7 +204,7 @@ function collide(b, dry){
     const i = cellAt(b.x+ox, b.y+oy);
     if(i<0 || !grid[i] || seen.includes(i)) continue;
     seen.push(i);
-    if(grid[i]===2){ wall = true; continue; }
+    if(grid[i]>=2){ wall = true; continue; }
     hit = true;
     if(dry){ dryHits.push(i); continue; }
     if(!hitCell(i)) tough = true;
