@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>挪车</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{background:#0e1424;display:flex;align-items:center;justify-content:center;user-select:none;touch-action:none;overflow:hidden}
+  #wrap{position:relative;line-height:0}
+  canvas{height:min(96vh,171vw);aspect-ratio:4/7;max-width:98vw;border-radius:14px;display:block;touch-action:none}
+  .cb{position:absolute;top:1.4%;width:9.5%;aspect-ratio:1;border:0;border-radius:50%;background:#1f2740;color:#fff;
+      font-size:clamp(12px,2.3vh,20px);cursor:pointer;padding:0;line-height:1;display:flex;align-items:center;justify-content:center}
+  #home{left:3%} #snd{right:3%} #restart{right:14.5%} #hint{right:26%}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <button id="home" class="cb" onclick="location.href='index.html'">🏠</button>
+  <button id="hint" class="cb">💡</button>
+  <button id="restart" class="cb">↻</button>
+  <button id="snd" class="cb">🔊</button>
+</div>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 400, H = 700;
+const DPR = (()=>{ try{ const v = (devicePixelRatio||1) * Math.min(innerHeight*0.96, innerWidth*1.71) / H; return Math.min(3, Math.max(1.5, v)); }catch(e){ return 2; } })();
+cv.width = W*DPR; cv.height = H*DPR;
+const DIRS = [[0,-1],[1,0],[0,1],[-1,0]];     // 0 上 1 右 2 下 3 左
+const COLORS = ['#ff6b6b','#ffa94d','#ffd43b','#69db7c','#38d9a9','#4dabf7','#748ffc','#da77f2','#f783ac','#e9ecef'];
+
+// ---------- 随机数 ----------
+const RUN_SEED = Math.floor(Math.random()*1e9);
+function rngOf(seed){ let a = seed|0; return ()=>{ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---------- 状态 ----------
+let level = 1, C = 6, Rw = 8, cell = 40, LX = 0, LY = 0;
+let cars = [], occ = [], moves = 0, winT = 0, hintCar = null, hintT = 0, tick = 0;
+
+// 关卡尺寸随关卡变大:第 1 关 5x6,逐步到 9x14
+function sizeFor(lv){ return [Math.min(9, 4 + Math.ceil(lv/2)), Math.min(14, 5 + lv)]; }
+
+// ---------- 关卡生成:保证有解 ----------
+// 按「倒序」往空车场里一辆辆放车:每放一辆,它沿车头或车尾方向到车场边缘的路线必须是空的。
+// 这样只要按放车的相反顺序把车开走,每辆车开走时前面那段路都没有车挡着 -> 一定有解。
+// 游戏里车撞到别的车会退回原位,不会改变局面,所以任何时候都不会走进死局。
+function genLevel(lv){
+  const R = rngOf(RUN_SEED ^ (lv*2654435761));
+  [C, Rw] = sizeFor(lv);
+  const g = new Int16Array(C*Rw).fill(-1), list = [];
+  const pTruck = Math.min(0.35, 0.1 + lv*0.025);
+  const cand = [];
+  for(let y=0;y<Rw;y++) for(let x=0;x<C;x++) for(const v of [0,1]) for(const len of [2,3]) cand.push({x,y,v,len});
+  for(let i=cand.length-1;i>0;i--){ const j = Math.floor(R()*(i+1)); [cand[i],cand[j]] = [cand[j],cand[i]]; }
+  // 卡车(长度 3)按比例抽样,其余用小车
+  const order = cand.filter(c=> c.len===2 || R() < pTruck*2);
+  const cellsOf = c=>{ const r = []; for(let k=0;k<c.len;k++) r.push(c.v ? [c.x, c.y+k] : [c.x+k, c.y]); return r; };
+  const clear = (c, d)=>{        // 从车的一端沿方向 d 到边缘是否全空
+    const cs = cellsOf(c), [dx,dy] = DIRS[d];
+    let [x,y] = (d===0||d===3) ? cs[0] : cs[cs.length-1];
+    for(;;){ x += dx; y += dy; if(x<0||y<0||x>=C||y>=Rw) return true; if(g[y*C+x] >= 0) return false; }
+  };
+  for(let pass=0; pass<2; pass++){
+    for(const c of order){
+      const cs = cellsOf(c);
+      if(cs.some(([x,y])=>x>=C||y>=Rw||g[y*C+x]>=0)) continue;
+      const dirs = c.v ? [0,2] : [1,3];
+      const ok = dirs.filter(d=>clear(c,d));
+      if(!ok.length) continue;
+      const id = list.length;
+      // 车头朝向随机,不一定朝向能开出去的那一边
+      const face = dirs[Math.floor(R()*2)];
+      list.push({id, x:c.x, y:c.y, v:c.v, len:c.len, face, color: COLORS[Math.floor(R()*COLORS.length)], truck: c.len===3,
+                 off:0, anim:null, gone:false, alpha:1});
+      for(const [x,y] of cs) g[y*C+x] = id;
+    }
+  }
+  return {g, list};
+}
+
+function layout(){
+  const maxW = 344, maxH = 520;
+  cell = Math.floor(Math.min(maxW/C, maxH/Rw));
+  LX = Math.round((W - C*cell)/2); LY = Math.round(96 + (maxH - Rw*cell)/2);
+}
+function startLevel(){
+  const L = genLevel(level);
+  cars = L.list; occ = L.g; moves = 0; winT = 0; hintCar = null;
+  layout();
+}
+
+// ---------- 移动 ----------
+// 车沿方向 d 能前进几格;能一直开到边缘返回 Infinity
+function freeRun(car, d){
+  const [dx,dy] = DIRS[d];
+  let x, y;
+  if(car.v){ x = car.x; y = (d===0) ? car.y : car.y+car.len-1; }
+  else { y = car.y; x = (d===3) ? car.x : car.x+car.len-1; }
+  let n = 0;
+  for(;;){ x += dx; y += dy; if(x<0||y<0||x>=C||y>=Rw) return Infinity; if(occ[y*C+x] >= 0) return n; n++; }
+}
+function drive(car, d){
+  if(car.anim || car.gone) return;
+  moves++;
+  const n = freeRun(car, d);
+  if(n === Infinity){
+    // 开走:立即让出格子,动画开出车场
+    for(let i=0;i<occ.length;i++) if(occ[i]===car.id) occ[i] = -1;
+    car.anim = {type:'exit', d, t:0, v:0};
+    sfx('go');
+  } else {
+    car.anim = {type:'bump', d, t:0, dist: n*cell + cell*0.18};
+    sfx(n ? 'move' : 'bump');
+  }
+  hintCar = null;
+}
+function stepAnim(){
+  for(const car of cars){
+    const a = car.anim; if(!a) continue;
+    a.t++;
+    if(a.type==='exit'){
+      a.v = Math.min(22, a.v + 1.4); car.off += a.v;
+      const [x,y] = carRect(car);
+      if(x < -200 || y < -200 || x > W+200 || y > H+200){ car.gone = true; car.anim = null; checkWin(); }
+    } else {
+      // 先冲到障碍物前轻碰一下,再退回原位
+      const go = Math.max(6, Math.round(a.dist/14));
+      if(a.t <= go) car.off = a.dist * easeOut(a.t/go);
+      else if(a.t <= go+4) car.off = a.dist - (a.t-go)*1.5;
+      else { car.off = Math.max(0, (a.dist-6) * (1 - (a.t-go-4)/12)); if(a.t >= go+16){ car.off = 0; car.anim = null; } }
+      if(a.t === go && a.dist > 0) shakeCar = {id: car.id, t: 10};
+    }
+  }
+  if(shakeCar && --shakeCar.t <= 0) shakeCar = null;
+}
+let shakeCar = null;
+const easeOut = t => 1 - (1-t)*(1-t);
+function checkWin(){
+  if(cars.every(c=>c.gone)){ winT = 1; sfx('win'); }
+}
+function hint(){
+  hintCar = cars.find(c=>!c.gone && !c.anim && (c.v ? [0,2] : [1,3]).some(d=>freeRun(c,d)===Infinity)) || null;
+  hintT = 90;
+}
+
+// ---------- 音效 ----------
+let actx = null, muted = localStorage.getItem('park_mute')==='1';
+function audio(){ if(!actx){ const AC = globalThis.AudioContext||globalThis.webkitAudioContext; if(!AC) return null; actx = new AC(); } if(actx.state==='suspended') actx.resume(); return actx; }
+function tone(type, f0, f1, dur, vol, delay){
+  if(muted) return; const a = audio(); if(!a) return;
+  const t = a.currentTime + (delay||0), o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t+dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+dur+0.02);
+}
+function sfx(n){
+  try{
+    if(n==='go'){ tone('sawtooth', 120, 260, 0.35, 0.06); tone('sine', 520, 880, 0.15, 0.06, 0.05); }
+    else if(n==='bump'){ tone('square', 160, 90, 0.12, 0.08); tone('sine', 700, 680, 0.15, 0.05); }
+    else if(n==='move'){ tone('sawtooth', 110, 160, 0.18, 0.05); setTimeout(()=>tone('square', 150, 90, 0.1, 0.07), 180); }
+    else if(n==='win'){ [523,659,784,1047].forEach((f,i)=>tone('square', f, f, 0.16, 0.08, i*0.12)); }
+  }catch(e){}
+}
+function setMuted(v){ muted = v; localStorage.setItem('park_mute', v?'1':'0'); document.getElementById('snd').textContent = v ? '🔇' : '🔊'; }
+
+// ---------- 绘制 ----------
+function carRect(car){
+  let x = LX + car.x*cell, y = LY + car.y*cell, w = (car.v ? 1 : car.len)*cell, h = (car.v ? car.len : 1)*cell;
+  if(car.anim || car.off){
+    const d = car.anim ? car.anim.d : 0, [dx,dy] = DIRS[d];
+    x += dx*car.off; y += dy*car.off;
+  }
+  return [x, y, w, h];
+}
+function rr(x,y,w,h,r){ ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill(); }
+
+function drawCar(car){
+  let [x,y,w,h] = carRect(car);
+  if(shakeCar && shakeCar.id===car.id){ const s = (shakeCar.t%2 ? 1.5 : -1.5); if(car.v) x += s; else y += s; }
+  const p = Math.max(2, cell*0.08);
+  x += p; y += p; w -= p*2; h -= p*2;
+  ctx.save();
+  // 统一按「车头朝上」画,再旋转到实际朝向
+  const cx = x+w/2, cy = y+h/2, rot = car.face*Math.PI/2;
+  ctx.translate(cx, cy); ctx.rotate(rot);
+  const L = car.v ? h : w, Wd = car.v ? w : h;    // 车长、车宽
+  const left = -Wd/2, top = -L/2, r = Math.min(Wd*0.28, 9);
+  if(hintCar===car && hintT>0 && Math.floor(hintT/8)%2){ ctx.fillStyle = '#ffffff'; rr(left-3, top-3, Wd+6, L+6, r+3); }
+  if(car.truck){
+    const cab = Math.min(L*0.3, cell*0.95);
+    ctx.fillStyle = car.color; rr(left, top, Wd, L, r);                         // 整车底色(车头和货箱连成一体)
+    ctx.fillStyle = car.color; rr(left, top, Wd, cab, r);                       // 车头
+    ctx.fillStyle = '#2b3446'; rr(left+Wd*0.14, top+cab*0.18, Wd*0.72, cab*0.3, 3); // 挡风玻璃
+    ctx.fillStyle = '#d9c79f'; rr(left+3, top+cab+1, Wd-6, L-cab-4, 3);          // 货箱(嵌在车身颜色的边框里)
+    ctx.fillStyle = '#b8a47a';
+    for(let k=1;k<5;k++) ctx.fillRect(left+5, top+cab+1+(L-cab-4)*k/5, Wd-10, 1.5);
+  } else {
+    ctx.fillStyle = car.color; rr(left, top, Wd, L, r);                          // 车身
+    ctx.fillStyle = '#2b3446'; rr(left+Wd*0.12, top+L*0.14, Wd*0.76, L*0.17, 4);   // 前挡风
+    ctx.fillStyle = 'rgba(255,255,255,.35)'; rr(left+Wd*0.16, top+L*0.36, Wd*0.68, L*0.34, 4); // 车顶
+    ctx.fillStyle = '#2b3446'; rr(left+Wd*0.16, top+L*0.76, Wd*0.68, L*0.1, 3);     // 后窗
+  }
+  ctx.fillStyle = '#fff3bf';                                                        // 车灯
+  ctx.fillRect(left+Wd*0.12, top+1, Wd*0.16, 3); ctx.fillRect(left+Wd*0.72, top+1, Wd*0.16, 3);
+  ctx.restore();
+}
+
+function draw(){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  // 草地 + 道路 + 车场
+  ctx.fillStyle = '#7cc46a'; ctx.fillRect(0,0,W,H);
+  const road = 26, lw = C*cell, lh = Rw*cell;
+  ctx.fillStyle = '#4a5063'; ctx.beginPath(); ctx.roundRect(LX-road, LY-road, lw+road*2, lh+road*2, 22); ctx.fill();
+  ctx.fillRect(LX-road, 0, road, LY);                                              // 左上出口路
+  ctx.fillStyle = '#3a3f50'; ctx.fillRect(LX, LY, lw, lh);
+  ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for(let x=0;x<=C;x++){ ctx.moveTo(LX+x*cell+.5, LY); ctx.lineTo(LX+x*cell+.5, LY+lh); }
+  for(let y=0;y<=Rw;y++){ ctx.moveTo(LX, LY+y*cell+.5); ctx.lineTo(LX+lw, LY+y*cell+.5); }
+  ctx.stroke();
+  ctx.strokeStyle = '#e9ecef'; ctx.lineWidth = 3; ctx.strokeRect(LX-1.5, LY-1.5, lw+3, lh+3);
+  // 车(开走的车画在最上层)
+  for(const c of cars) if(!c.gone && !(c.anim && c.anim.type==='exit')) drawCar(c);
+  for(const c of cars) if(!c.gone && c.anim && c.anim.type==='exit') drawCar(c);
+  // 顶部:关卡、剩余车辆、步数
+  ctx.fillStyle = '#1f2740'; ctx.beginPath(); ctx.roundRect(W/2-58, 12, 116, 34, 17); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(level, W/2, 30);
+  const leftN = cars.filter(c=>!c.gone && !(c.anim && c.anim.type==='exit')).length;
+  ctx.fillStyle = '#1f2740'; ctx.beginPath(); ctx.roundRect(W/2-96, 56, 88, 28, 14); ctx.fill(); ctx.beginPath(); ctx.roundRect(W/2+8, 56, 88, 28, 14); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 15px system-ui';
+  ctx.fillText('🚗 ' + leftN, W/2-52, 71); ctx.fillText('👆 ' + moves, W/2+52, 71);
+  if(winT){
+    ctx.fillStyle = 'rgba(10,14,28,.7)'; ctx.fillRect(0,0,W,H);
+    ctx.font = '80px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'; ctx.fillText('🎉', W/2, 280);
+    ctx.fillStyle = '#3d5afe'; ctx.beginPath(); ctx.arc(NEXT.x, NEXT.y, NEXT.r, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(NEXT.x-12, NEXT.y-16); ctx.lineTo(NEXT.x-12, NEXT.y+16); ctx.lineTo(NEXT.x+16, NEXT.y); ctx.closePath(); ctx.fill();
+  }
+}
+const NEXT = {x: W/2, y: 390, r: 40};
+
+let last = 0, acc = 0;
+function frame(now){
+  if(!last) last = now;
+  acc += Math.min(now-last, 100); last = now;
+  while(acc >= 1000/60){ tick++; stepAnim(); if(hintT>0) hintT--; acc -= 1000/60; }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// ---------- 输入:点车 = 往车头方向开;按住沿车身方向拖 = 选择往前或往后开 ----------
+function toXY(e){ const r = cv.getBoundingClientRect(); return [(e.clientX-r.left)/r.width*W, (e.clientY-r.top)/r.height*H]; }
+let press = null;
+cv.addEventListener('pointerdown', e=>{
+  e.preventDefault(); audio();
+  const [x,y] = toXY(e);
+  if(winT){ if((x-NEXT.x)**2 + (y-NEXT.y)**2 <= NEXT.r*NEXT.r*2) { level++; startLevel(); } return; }
+  const gx = Math.floor((x-LX)/cell), gy = Math.floor((y-LY)/cell);
+  if(gx<0||gy<0||gx>=C||gy>=Rw) return;
+  const id = occ[gy*C+gx]; if(id < 0) return;
+  press = {car: cars[id], x, y};
+  try{ cv.setPointerCapture(e.pointerId); }catch(err){}
+});
+cv.addEventListener('pointerup', e=>{
+  if(!press) return;
+  const [x,y] = toXY(e), car = press.car, dx = x-press.x, dy = y-press.y;
+  press = null;
+  let d = car.face;
+  const along = car.v ? dy : dx;
+  if(Math.abs(along) > 12) d = car.v ? (along < 0 ? 0 : 2) : (along < 0 ? 3 : 1);
+  drive(car, d);
+});
+cv.addEventListener('pointercancel', ()=>{ press = null; });
+document.getElementById('hint').onclick = ()=>{ audio(); hint(); };
+document.getElementById('restart').onclick = ()=>{ startLevel(); };
+document.getElementById('snd').onclick = ()=>setMuted(!muted);
+setMuted(muted);
+
+startLevel();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
