@@ -439,7 +439,7 @@ function genUp(){
       // 8000 高度前完全静止;之后巡逻幅度从 0 逐步增大到 40~80
       const mv = Math.max(0, Math.min(1, (nh-8000)/5000));
       enemies.push({id: genId++, x: ex, base: ex, y: genY+(prevY-genY)*0.5-13, w:28, h:26,
-                    amp: (40+rng()*40)*mv, ph: rng()*6.28, spd: 0.015+d*0.015, alien: nh>=9000});
+                    amp: (40+rng()*40)*mv, ph: rng()*6.28, spd: 0.015+d*0.015, alien: nh>=19300});
     }
   }
 }
@@ -737,12 +737,12 @@ function lobbyIcon(t){ $('lobbyIcon').textContent = t; $('lobbyIcon').classList.
 // 高度 h 对应的阶段:0 城市地面 / 1500 天空 / 4000 云层 / 7000 宇宙 / 11000 外星
 const SKY = [   // [高度, 天空颜色]
   [0,     [170,214,240]],
-  [1500,  [150,200,238]],
-  [4000,  [182,198,222]],
-  [7000,  [ 40, 44,100]],
-  [9000,  [ 14, 16, 42]],
-  [11000, [ 30, 12, 52]],
-  [14000, [ 10, 32, 40]]
+  [3200,  [150,200,238]],
+  [8600,  [182,198,222]],
+  [15000, [ 40, 44,100]],
+  [19300, [ 14, 16, 42]],
+  [23600, [ 30, 12, 52]],
+  [30000, [ 10, 32, 40]]
 ];
 const sstep = (a,b,x)=>{ const t = Math.max(0, Math.min(1,(x-a)/(b-a))); return t*t*(3-2*t); };
 function skyAt(h){
@@ -800,7 +800,7 @@ function drawClouds(h){
   const top = h*par + H, bot = h*par - 100;
   for(let k = Math.floor(bot/TILE); k <= Math.floor(top/TILE); k++){
     const alt = k*TILE/par;
-    const dens = sstep(600,1800,alt)*(1-sstep(8000,9500,alt)) + sstep(3500,4500,alt)*(1-sstep(6500,7500,alt))*1.5;
+    const dens = sstep(1300,3900,alt)*(1-sstep(13000,15000,alt)) + sstep(7500,9600,alt)*(1-sstep(13900,16100,alt))*1.5;
     const n = Math.round(dens*2.2);
     for(let i=0;i<n;i++){
       const r = hash(k*31+i*7+3), r2 = hash(k*17+i*13+5);
@@ -812,7 +812,7 @@ function drawClouds(h){
 }
 
 function drawSpace(h){
-  const a = sstep(6000, 9000, h);
+  const a = sstep(12900, 19300, h);
   if(a <= 0) return;
   ctx.fillStyle = '#ffffff';
   for(const st of STARS){
@@ -821,7 +821,7 @@ function drawSpace(h){
     circle(st.x, y, st.r);
   }
   ctx.globalAlpha = a;
-  const py = H*0.35 + (h-9500)*0.08;          // 带环行星
+  const py = H*0.35 + (h-20400)*0.08;          // 带环行星
   if(py > -120 && py < H+120){
     ctx.strokeStyle = '#f3d9a8'; ctx.lineWidth = 6;
     ctx.beginPath(); ctx.ellipse(300, py, 78, 16, -0.35, Math.PI, Math.PI*2); ctx.stroke();
@@ -829,8 +829,8 @@ function drawSpace(h){
     ctx.fillStyle = '#c9703a'; ctx.fillRect(256, py-8, 88, 9);
     ctx.beginPath(); ctx.ellipse(300, py, 78, 16, -0.35, 0, Math.PI); ctx.stroke();
   }
-  const ey = H - 60 + (h-7000)*0.06;          // 地球在下方,越飞越远
-  if(ey < H+160 && h > 6500){
+  const ey = H - 60 + (h-15000)*0.06;          // 地球在下方,越飞越远
+  if(ey < H+160 && h > 13900){
     ctx.fillStyle = '#3b82d6'; circle(200, ey+80, 230);
     ctx.fillStyle = '#5fb35a';
     ctx.beginPath(); ctx.ellipse(130, ey-80, 50, 22, 0.3, 0, 7); ctx.fill();
@@ -840,10 +840,10 @@ function drawSpace(h){
 }
 
 function drawAliens(h){
-  const a = sstep(10500, 12000, h);
+  const a = sstep(22500, 25700, h);
   if(a <= 0) return;
   ctx.globalAlpha = a;
-  const py = H*0.25 + (h-13000)*0.06;         // 外星星球
+  const py = H*0.25 + (h-27900)*0.06;         // 外星星球
   if(py > -150 && py < H+150){
     ctx.fillStyle = '#7ccf6a'; circle(90, py, 64);
     ctx.fillStyle = '#5aaa4e';
@@ -867,13 +867,13 @@ function drawAliens(h){
 function drawBackground(){
   const h = Math.max(0, -camY);
   ctx.fillStyle = `rgb(${skyAt(h)})`; ctx.fillRect(0,0,W,H);
-  const sa = 1 - sstep(5000, 7500, h);       // 太阳
-  if(sa > 0){ ctx.globalAlpha = sa; ctx.fillStyle = '#ffe27a'; circle(320, 90 + h*0.04, 32); ctx.globalAlpha = 1; }
+  const sa = 1 - sstep(10700, 14500, h);       // 太阳
+  if(sa > 0){ ctx.globalAlpha = sa; ctx.fillStyle = '#ffe27a'; circle(320, 90 + h*0.019, 32); ctx.globalAlpha = 1; }
   drawSpace(h);
   drawAliens(h);
   drawCity(h);
   drawClouds(h);
-  const marks = [[0,'🏙️'],[1500,'🌤️'],[4000,'☁️'],[7000,'🌌'],[11000,'👽']];
+  const marks = [[0,'🏙️'],[3200,'🌤️'],[8600,'☁️'],[15000,'🌌'],[23600,'👽']];
   let cur = 0; marks.forEach((m,i)=>{ if(h >= m[0]) cur = i; });
   ctx.globalAlpha = 0.85; ctx.font = '16px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",system-ui';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
