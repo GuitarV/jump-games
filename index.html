@@ -139,6 +139,7 @@
     {urls: 'stun:global.stun.twilio.com:3478'},
     {urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp'}
   ], sdpSemantics: 'unified-plan'};
+  const RELAY_ONLY = true;        // 联机一律走中转
   const DIRECT_TIMEOUT = 7000;    // 直连超过这个时间还没通就切换到中转
   const RELAY_TIMEOUT = 22000;
   const SEND_GAP = 140;           // 中转通道上位置同步消息(t:'s')最多每 140ms 一条(约 7 条/秒)
@@ -291,7 +292,7 @@
       const H = new HybridConn(); let settled = false;
       const useRelay = () => {
         if(settled || this.noRoom) return;
-        settled = true; status('直连失败,改用中转通道…');
+        settled = true; if(!RELAY_ONLY) status('直连失败,改用中转通道…');
         const tp = this.tunnel = new TunnelPeer('g' + rid());
         tp.on('open', () => {
           const tc = tp.connect(target);
@@ -301,6 +302,8 @@
         tp.on('error', () => H._fail());
         setTimeout(() => { if(!H.open) H._fail(); }, RELAY_TIMEOUT);
       };
+      // 直接走中转通道:不同网络之间点对点直连成功率低,失败后再切换还要多等 7 秒
+      if(RELAY_ONLY){ status('正在通过中转连接…'); useRelay(); return H; }
       status('正在建立点对点连接…');
       const rc = this.real.connect(target, Object.assign({reliable: true}, opts));
       rc.on('open', () => {

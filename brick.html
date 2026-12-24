@@ -30,7 +30,7 @@ const R = 3, SPEED = 6.6, SUB = 6;                        // 球半径、速度(
 const LIVES = 5;                                          // 每关 5 条命:可以发球 5 次,场上没球时才能发下一次
 const MAX_ALL = 40;                                       // 道具加球后总球数上限
 const PIERCE = 1;                                         // 打碎 1 块砖后可继续穿过,第 2 块才反弹
-const DROP_P = 1/100, X2_SHARE = 0.35;                    // 每块砖掉道具的概率;其中 ×2 的占比
+const DROP_P = 1/50, X2_SHARE = 0.35;                     // 每块砖掉道具的概率;其中 ×2 的占比
 // 砖块等级:1 绿 / 2 蓝 / 3 粉 / 4 红,数字就是要打几次
 const TIER = [null, ['#2ecc5a','#27b84f'], ['#2f7cf6','#2a6fe0'], ['#ff5fb3','#f04fa3'], ['#e8283a','#d01f30']];
 const WALL_COLOR = '#e8ecf5', FILL_COLOR = '#2a3253';
@@ -124,8 +124,8 @@ function buildLevel(){
     }
     if(near) grid[i] = 2;
   }
-  // 通道口正下方保持畅通
-  for(let y=endY;y<ROWS;y++) for(let k=0;k<cw;k++) grid[y*COLS+cx+k] = 0;
+  // 入口所在行及以下不留墙:入口和两侧墙壁底边齐平,不再凸出一格
+  for(let y=endY;y<ROWS;y++) for(let x=0;x<COLS;x++) grid[y*COLS+x] = 0;
   // 挡板:通道口下方 4 格处一块 1 格厚的墙板
   if(E.shield){
     const sy = endY + 4;
@@ -144,14 +144,17 @@ function buildLevel(){
     if(S.baffle && S.baffle(x,y)){ grid[i] = 2; continue; }
     grid[i] = 1; hp[i] = tierAt(x, y, seed); total++;
   }
-  // 高难度关卡:通道里塞中高级砖块,先打通才能进去
+  // 高难度关卡:通道口塞一段封口砖。以绿色(1 次)为主,只在最靠近入口的位置放最多 2 块高级砖
   if(level >= 5){
-    const t = level >= 8 ? 3 : 2, plug = level >= 8 ? 6 : 4;
+    const plug = level >= 8 ? 4 : 3, tough = level >= 10 ? 4 : level >= 8 ? 3 : 2;
+    const cells = [];
     for(let i=0;i<N;i++){
       if(!corr[i] || grid[i]) continue;
       const y = Math.floor(i/COLS);
-      if(y >= endY - plug && y < endY){ grid[i] = 1; hp[i] = level >= 10 ? 4 : t; total++; }
+      if(y >= endY - plug && y < endY){ grid[i] = 1; hp[i] = 1; total++; cells.push(i); }
     }
+    cells.sort((a,b)=>b-a);                 // 行号越大越靠近入口
+    for(let k=0;k<Math.min(2, cells.length);k++) hp[cells[k]] = tough;
   }
   left = total; balls = []; parts = []; drops = []; clearT = 0; failT = 0; lives = LIVES; cd = 0;
   combo = 0; comboT = 0; comboShow = 0; aiming = false;
@@ -239,7 +242,12 @@ function launch(ang){
 }
 function applyDrop(kind){
   if(kind==='p2'){
-    for(let k=0;k<2 && balls.length<MAX_ALL;k++) balls.push(newBall(paddleX, PADDLE_Y-R-1-k*10, lastAng + (k-0.5)*0.05));
+    // 从场上随机一个球的位置分出两个新球,方向左右错开;场上没球时才从挡板发出
+    const src = balls.length ? balls[Math.floor(Math.random()*balls.length)] : null;
+    for(let k=0;k<2 && balls.length<MAX_ALL;k++){
+      if(src){ const a = Math.atan2(src.vy, src.vx) + (k ? 0.5 : -0.5); balls.push(newBall(src.x, src.y, a)); }
+      else balls.push(newBall(paddleX, PADDLE_Y-R-1-k*10, lastAng + (k-0.5)*0.05));
+    }
     [660,880].forEach((f,i)=>setTimeout(()=>blip(f,0.1,0.08,'square'), i*70));
   } else {
     for(const b of balls.slice()){ if(balls.length>=MAX_ALL) break; const a = Math.atan2(b.vy,b.vx) + (Math.random()<.5?-0.55:0.55); balls.push(newBall(b.x, b.y, a)); }
