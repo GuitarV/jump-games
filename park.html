@@ -41,7 +41,8 @@ let cars = [], occ = [], moves = 0, limit = 0, winT = 0, failT = 0, hintCar = nu
 let block = {top:[], bottom:[], left:[], right:[]};
 
 // 关卡尺寸随关卡变大:第 1 关 5x6,逐步到 9x14
-function sizeFor(lv){ return [Math.min(9, 4 + Math.ceil(lv/2)), Math.min(14, 5 + lv)]; }
+// 车场大小:第 1 关 11x18,逐关变大,第 7 关起 14x24
+function sizeFor(lv){ const k = Math.min(1, (lv-1)/6); return [Math.round(11 + 3*k), Math.round(18 + 6*k)]; }
 
 // ---------- 关卡生成:保证有解 ----------
 // 1. 先把车场尽量塞满车(随机方向、随机长度)
@@ -70,7 +71,7 @@ function genLevel(lv){
   const ends = [];
   for(let x=0;x<C;x++){ ends.push(['top',x], ['bottom',x]); }
   for(let y=0;y<Rw;y++){ ends.push(['left',y], ['right',y]); }
-  const nObs = Math.min(Math.floor(ends.length*0.4), 1 + Math.floor(lv*1.6));
+  const nObs = Math.floor(ends.length * Math.min(0.7, 0.5 + lv*0.025));   // 堵住 50%~70% 的车道出口
   for(let i=ends.length-1;i>0;i--){ const j = Math.floor(R()*(i+1)); [ends[i],ends[j]] = [ends[j],ends[i]]; }
   for(let k=0;k<nObs;k++){ const [side,i] = ends[k]; blk[side][i] = 1; }
   // 1. 塞满
@@ -129,7 +130,7 @@ function genLevel(lv){
       if(!any) return false;
     }
   };
-  for(let pass=0; pass<2; pass++){
+  for(let pass=0; pass<4; pass++){
     const empties = [];
     for(let i=0;i<N;i++) if(grid[i] < 0) empties.push(i);
     for(let i=empties.length-1;i>0;i--){ const j = Math.floor(R()*(i+1)); [empties[i],empties[j]] = [empties[j],empties[i]]; }
@@ -137,7 +138,7 @@ function genLevel(lv){
       if(grid[i] >= 0) continue;
       const x = i%C, y = Math.floor(i/C);
       let placed = false;
-      for(const v of (R()<0.5 ? [0,1] : [1,0])) for(const len of (R()<pTruck ? [3,2] : [2])) for(const sh of [0, -1, -(len-1)]){
+      for(const v of (R()<0.5 ? [0,1] : [1,0])) for(const len of (R()<pTruck*0.5 ? [3,2] : [2])) for(const sh of [0, -1, -(len-1)]){
         if(placed) break;
         const sx = v ? x : x+sh, sy = v ? y+sh : y;
         let ok = sx>=0 && sy>=0;
@@ -160,7 +161,7 @@ function genLevel(lv){
 }
 
 function layout(){
-  const maxW = 330, maxH = 500;
+  const maxW = 372, maxH = 570;
   cell = Math.floor(Math.min(maxW/C, maxH/Rw));
   LX = Math.round((W - C*cell)/2); LY = Math.round(110 + (maxH - Rw*cell)/2);
 }
@@ -314,8 +315,9 @@ function drawCar(car){
 }
 
 function drawHydrant(x, y){
-  ctx.fillStyle = '#e03131'; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill();
-  ctx.fillStyle = '#ff8787'; ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+  const r = Math.max(4, Math.min(7, cell*0.3));
+  ctx.fillStyle = '#e03131'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ff8787'; ctx.beginPath(); ctx.arc(x, y, r*0.42, 0, 7); ctx.fill();
 }
 
 function draw(){
@@ -333,7 +335,7 @@ function draw(){
   ctx.stroke();
   ctx.strokeStyle = '#e9ecef'; ctx.lineWidth = 3; ctx.strokeRect(LX-1.5, LY-1.5, lw+3, lh+3);
   // 边缘障碍(红色消防栓),画在被堵住的车道出口外侧
-  const e = 10;
+  const e = Math.max(7, Math.min(10, cell*0.4));
   for(let x=0;x<C;x++){ if(block.top[x]) drawHydrant(LX+x*cell+cell/2, LY-e); if(block.bottom[x]) drawHydrant(LX+x*cell+cell/2, LY+lh+e); }
   for(let y=0;y<Rw;y++){ if(block.left[y]) drawHydrant(LX-e, LY+y*cell+cell/2); if(block.right[y]) drawHydrant(LX+lw+e, LY+y*cell+cell/2); }
   // 车(开走的车画在最上层)
