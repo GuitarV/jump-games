@@ -28,7 +28,7 @@ const TOP = 34, ROWS = 80;                                // 网格从 y=34 开�
 const PADDLE_Y = 552, PADDLE_W = 72, PADDLE_H = 10;
 const R = 3, SPEED = 6.6, SUB = 6;                        // 球半径、速度(比之前的 8.5 慢)、每帧子步数
 const LIVES = 5;                                          // 每关 5 条命:可以发球 5 次,场上没球时才能发下一次
-const MAX_ALL = 40;                                       // 道具加球后总球数上限
+const MAX_ALL = 150;                                      // 场上同时存在的球数上限(×2 / +2 到这个数为止)
 const PIERCE = 1;                                         // 打碎 1 块砖后可继续穿过,第 2 块才反弹
 const DROP_P = 1/50, X2_SHARE = 0.35;                     // 每块砖掉道具的概率;其中 ×2 的占比
 // 砖块等级:1 绿 / 2 蓝 / 3 粉 / 4 红,数字就是要打几次
@@ -43,32 +43,41 @@ let balls = [], parts = [], drops = [];
 let level = 1, total = 0, left = 0, broken = 0, tick = 0, clearT = 0, failT = 0, cd = 0, lives = LIVES;
 let paddleX = W/2, targetX = W/2, combo = 0, comboT = 0, comboShow = 0, comboVal = 0, shake = 0;
 let paused = false;
-let aimAng = -Math.PI/2, aiming = false, lastAng = -Math.PI/2, mouthX = W/2, mouthY = 400;
+let aimAng = -Math.PI/2, aiming = false, lastAng = -Math.PI/2, mouthX = W/2, mouthY = 400, mouths = [];
 
 // ---------- 关卡 ----------
-// 容器形状(格子坐标,x 0~79,y 0~79);baffle 为容器内部的隔板
-const SHAPES = [
-  {inside:(x,y)=>Math.hypot(x-40,(y-28)*1.05)<=26 || (x>=36 && x<=43 && y>=48 && y<=58)},                      // 烧瓶
-  {inside:(x,y)=>y>=1 && y<=58 && Math.abs(x-39.5) <= Math.max(2.5, (58-y)*0.66)},                              // 漏斗
-  {inside:(x,y)=>(x>=8&&x<=71&&y>=2&&y<=40) || (y>40&&y<=50&&Math.abs(x-39.5)<=31.5-(y-40)*2.6) || (x>=35&&x<=44&&y>50&&y<=58)}, // 瓶子
-  {inside:(x,y)=>{ const u=(x-39.5)/33, v=-(y-28)/28+0.3; const q=u*u+v*v-1; return (q*q*q - u*u*v*v*v <= 0) || (x>=37&&x<=42&&y>=50&&y<=58); }}, // 爱心
-  {inside:(x,y)=>x>=2&&x<=77&&y>=1&&y<=56,
-   baffle:(x,y)=>(y===15&&x<=54) || (y===30&&x>=25) || (y===45&&x<=54)},                                       // 迷宫箱
-  {inside:(x,y)=>Math.hypot(x-21,y-23)<=19 || Math.hypot(x-58,y-23)<=19 || (x>=21&&x<=58&&y>=17&&y<=29) || (x>=36&&x<=43&&y>=29&&y<=58)}, // 双泡
-  {inside:(x,y)=>Math.abs(x-39.5)/38 + Math.abs(y-28)/28 <= 1 || (x>=36&&x<=43&&y>=50&&y<=58)},                  // 菱形
-  {inside:(x,y)=>Math.hypot(x-39.5,y-28)<=30 || (x>=36&&x<=43&&y>=50&&y<=58), baffle:(x,y)=>Math.hypot(x-39.5,y-28)<=8} // 甜甜圈
-];
-// 入口通道:从容器底部小口出发的路线。D 向下 / L 向左 / R 向右,数字是格数
-// shield:通道口正下方挡一块墙板,只能斜着打进去
-const ENTRANCES = [
-  {cw:2, path:[['D',12]]},                                       // 1 直通(热身)
-  {cw:3, path:[['D',4],['R',14],['D',8]]},                       // 2 单拐弯
-  {cw:2, path:[['D',10]], shield:true},                          // 3 挡板
-  {cw:3, path:[['D',4],['L',16],['D',8]]},                       // 4 单拐弯(反向)
-  {cw:3, path:[['D',3],['R',10],['D',5],['L',22],['D',5]]},      // 5 之字形
-  {cw:3, path:[['D',4],['L',14],['D',4]], shield:true},          // 6 拐弯 + 挡板
-  {cw:3, path:[['D',3],['L',10],['D',5],['R',22],['D',5]]},      // 7 之字形(反向)
-  {cw:3, path:[['D',3],['R',12],['D',4],['L',24],['D',3]], shield:true} // 8 之字形 + 挡板
+// 每关由三部分组成(格子坐标,x 0~79,y 0~79):
+//   ins     容器形状,里面铺满砖块;baffle 为容器内部的墙
+//   cor     入口通道:at 指从容器哪一侧开口(top/bottom/left/right),沿 path 走到开放区域
+//           path 里 U/D/L/R 是方向,数字是格数,走到开放区域就停
+//   open    额外的开放区域(默认只有 y>=70 的底部一条);其余地方全部填实
+//   shield  通道口外 4 格处放一块挡板,不能直接正对着打进去
+const circ = (cx,cy,r)=>(x,y)=>Math.hypot(x-cx,y-cy)<=r;
+const rect = (x0,y0,x1,y1)=>(x,y)=>x>=x0&&x<=x1&&y>=y0&&y<=y1;
+const any = (...f)=>(x,y)=>f.some(g=>g(x,y));
+const heart = (cx,cy,s)=>(x,y)=>{ const u=(x-cx)/s, v=-(y-cy)/(s*0.85)+0.3; const q=u*u+v*v-1; return q*q*q - u*u*v*v*v <= 0; };
+const LEVELS = [
+  {name:'烧瓶',   ins:any(circ(40,26,24), rect(37,46,42,58)),
+   cor:[{at:'bottom', cw:2, path:[['D',40]]}]},
+  {name:'漏斗',   ins:(x,y)=>y>=1&&y<=58&&Math.abs(x-39.5)<=Math.max(2.5,(58-y)*0.66),
+   cor:[{at:'bottom', cw:3, path:[['D',4],['R',14],['D',40]]}]},
+  {name:'顶门',   ins:circ(40,38,20),                                   // 通道从容器顶上进,球从上往下砸
+   cor:[{at:'top', x:39, cw:3, path:[['U',8],['R',31],['D',80]]}]},
+  {name:'侧门',   ins:rect(22,3,76,62), open:rect(0,26,14,79),          // 左边留一条竖井,入口开在容器左侧
+   cor:[{at:'left', y:36, cw:3, path:[['L',12]]}]},
+  {name:'双胞胎', ins:any(circ(20,30,16), circ(60,30,16)),             // 两个容器,各有一个入口
+   cor:[{at:'bottom', x:19, cw:2, path:[['D',40]]}, {at:'bottom', x:59, cw:3, path:[['D',5],['R',8],['D',40]]}]},
+  {name:'三层楼', ins:rect(6,2,73,62),                                  // 三层隔间,每层之间只有一个小洞
+   baffle:(x,y)=>(y===22 && !(x>=67&&x<=69)) || (y===42 && !(x>=10&&x<=12)),
+   cor:[{at:'bottom', x:38, cw:3, path:[['D',3],['R',12],['D',40]]}]},
+  {name:'螺旋',   ins:circ(40,33,15),                                   // 绕容器转一圈才进去
+   cor:[{at:'left', y:32, cw:3, path:[['L',8],['U',18],['R',48],['D',36],['L',50],['D',40]]}]},
+  {name:'菱形',   ins:(x,y)=>Math.abs(x-39.5)/34 + Math.abs(y-30)/28 <= 1,   // 从右侧尖角进去
+   cor:[{at:'right', y:29, cw:3, path:[['R',2],['D',60]]}], shield:true},
+  {name:'爱心',   ins:heart(40,30,27),
+   cor:[{at:'top', x:39, cw:3, path:[['U',5],['L',36],['D',80]]}]},
+  {name:'之字',   ins:(x,y)=>y>=1&&y<=56&&Math.abs(x-39.5)<=Math.max(2.5,(56-y)*0.7),
+   cor:[{at:'bottom', cw:3, path:[['D',3],['R',10],['D',5],['L',22],['D',40]]}], shield:true}
 ];
 const hash = n => { n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3) | 0; n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967296; };
 
@@ -92,69 +101,96 @@ function paintCell(i){
 
 function buildLevel(){
   const N = COLS*ROWS;
-  grid = new Uint8Array(N); hp = new Uint8Array(N); ins = new Uint8Array(N);
-  const S = SHAPES[(level-1) % SHAPES.length], E = ENTRANCES[(level-1) % ENTRANCES.length];
-  const seed = level*7919;
-  for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++) if(S.inside(x,y)) ins[y*COLS+x] = 1;
-  // 容器最低处,找一段 cw 格宽的出口
-  const cw = E.cw;
-  let lowY = -1, lowX = 39;
-  for(let x=0;x<=COLS-cw;x++) for(let y=ROWS-1;y>=0;y--){
-    let ok = true; for(let k=0;k<cw;k++) if(!ins[y*COLS+x+k]) ok = false;
-    if(ok){ if(y > lowY || (y===lowY && Math.abs(x+cw/2-40) < Math.abs(lowX+cw/2-40))){ lowY = y; lowX = x; } break; }
-  }
-  // 入口通道:一个 cw×cw 的方块沿路线移动,经过的格子都挖空
-  corr = new Uint8Array(N);
-  let cx = lowX, cy = lowY+1;
-  const carve = ()=>{ for(let dy=0;dy<cw;dy++) for(let dx=0;dx<cw;dx++){ const xx=cx+dx, yy=cy+dy; if(xx>=1&&xx<COLS-1&&yy>=0&&yy<ROWS) corr[yy*COLS+xx] = 1; } };
-  carve();
-  for(const [d,n] of E.path) for(let k=0;k<n;k++){
-    if(d==='D') cy++; else if(d==='L') cx = Math.max(1, cx-1); else cx = Math.min(COLS-1-cw, cx+1);
-    carve();
-  }
-  const endY = cy + cw;              // 通道口所在行(下方就是开放区域)
-  // 墙:容器和通道外侧 1 格
+  grid = new Uint8Array(N); hp = new Uint8Array(N); ins = new Uint8Array(N); corr = new Uint8Array(N);
+  const L = LEVELS[(level-1) % LEVELS.length], seed = level*7919;
+  const openAt = (x,y)=> y>=70 || (L.open ? L.open(x,y) : false);
+  const open = new Uint8Array(N);
   for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++){
     const i = y*COLS+x;
-    if(ins[i] || corr[i]) continue;
+    if(L.ins(x,y)) ins[i] = 1; else if(openAt(x,y)) open[i] = 1;
+  }
+  // 入口通道
+  mouths = [];
+  const plugCells = [];
+  for(const c of L.cor){
+    const cw = c.cw;
+    let cx, cy;
+    if(c.at==='bottom' || c.at==='top'){
+      let best = null;
+      const cols = c.x!==undefined ? [c.x] : Array.from({length:COLS-cw}, (_,k)=>k);
+      for(const x of cols){
+        let lo = -1, hi = ROWS;
+        for(let y=0;y<ROWS;y++){ let ok = true; for(let k=0;k<cw;k++) if(!ins[y*COLS+x+k]) ok = false; if(ok){ if(hi===ROWS) hi = y; lo = y; } }
+        if(lo < 0) continue;
+        const v = c.at==='bottom' ? lo : -hi;
+        if(!best || v > best.v || (v===best.v && Math.abs(x+cw/2-40) < Math.abs(best.x+cw/2-40))) best = {v, x, lo, hi};
+      }
+      cx = best.x; cy = c.at==='bottom' ? best.lo+1 : best.hi-cw;
+    } else {
+      let lo = COLS, hi = -1;
+      for(let x=0;x<COLS;x++){ let ok = true; for(let k=0;k<cw;k++) if(!ins[(c.y+k)*COLS+x]) ok = false; if(ok){ if(lo===COLS) lo = x; hi = x; } }
+      cy = c.y; cx = c.at==='left' ? lo-cw : hi+1;
+    }
+    const boxes = [];
+    const touchesOpen = ()=>{ for(let dy=0;dy<cw;dy++) for(let dx=0;dx<cw;dx++) if(open[(cy+dy)*COLS+cx+dx]) return true; return false; };
+    const carve = ()=>{ const cells = []; for(let dy=0;dy<cw;dy++) for(let dx=0;dx<cw;dx++){ const i = (cy+dy)*COLS+cx+dx; corr[i] = 1; cells.push(i); } boxes.push(cells); };
+    carve();
+    let lastDir = 'D', done = false;
+    for(const [d,n] of c.path){
+      for(let k=0;k<n && !done;k++){
+        const nx = cx + (d==='R') - (d==='L'), ny = cy + (d==='D') - (d==='U');
+        if(nx<1 || nx>COLS-1-cw || ny<0 || ny>ROWS-cw) break;
+        cx = nx; cy = ny; lastDir = d;
+        if(touchesOpen()){ done = true; break; }
+        carve();
+      }
+      if(done) break;
+    }
+    // 通道口:最后一个方块的中心,朝向通道外
+    const last = boxes[boxes.length-1], li = last[0];
+    const bx = (li%COLS)*CELL, by = TOP + Math.floor(li/COLS)*CELL, half = cw*CELL/2;
+    const off = {D:[half, cw*CELL], U:[half, 0], L:[0, half], R:[cw*CELL, half]}[lastDir];
+    mouths.push({x: bx+off[0], y: by+off[1], dir: lastDir, cx, cy, cw});
+    // 封口砖:靠近通道口的几个方块
+    const plugN = level >= 8 ? 4 : 3;
+    for(let k=Math.max(1, boxes.length-plugN); k<boxes.length; k++) plugCells.push(...boxes[k]);
+  }
+  // 墙:容器和通道外侧 1 格(开放区域里不放墙,所以入口和两侧墙壁齐平)
+  for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++){
+    const i = y*COLS+x;
+    if(ins[i] || corr[i] || open[i]) continue;
     let near = false;
     for(let dy=-1;dy<=1 && !near;dy++) for(let dx=-1;dx<=1;dx++){
       const xx = x+dx, yy = y+dy;
       if(xx>=0 && xx<COLS && yy>=0 && yy<ROWS && (ins[yy*COLS+xx] || corr[yy*COLS+xx])){ near = true; break; }
     }
-    if(near) grid[i] = 2;
+    grid[i] = near ? 2 : 3;               // 其余地方填实
   }
-  // 入口所在行及以下不留墙:入口和两侧墙壁底边齐平,不再凸出一格
-  for(let y=endY;y<ROWS;y++) for(let x=0;x<COLS;x++) grid[y*COLS+x] = 0;
-  // 挡板:通道口下方 4 格处一块 1 格厚的墙板
-  if(E.shield){
-    const sy = endY + 4;
-    if(sy < ROWS) for(let x=Math.max(0,cx-7); x<Math.min(COLS,cx+cw+7); x++) grid[sy*COLS+x] = 2;
+  // 挡板:向下开口的通道口外 4 格处一块墙板
+  if(L.shield) for(const m of mouths){
+    if(m.dir==='D'){ const sy = m.cy + m.cw + 3; if(sy < ROWS) for(let x=Math.max(0,m.cx-7); x<Math.min(COLS,m.cx+m.cw+7); x++) grid[sy*COLS+x] = 2; }
+    else if(m.dir==='L' || m.dir==='R'){ const sx = m.dir==='L' ? m.cx-4 : m.cx+m.cw+3; for(let y=Math.max(0,m.cy-6); y<Math.min(ROWS,m.cy+m.cw+6); y++) if(sx>=0&&sx<COLS) grid[y*COLS+sx] = 2; }
   }
-  for(let y=0;y<endY;y++) for(let x=0;x<COLS;x++){
-    const i = y*COLS+x;
-    if(!ins[i] && !corr[i] && !grid[i]) grid[i] = 3;
-  }
-  mouthX = (cx + cw/2)*CELL; mouthY = TOP + endY*CELL;
+  mouthX = mouths[0].x; mouthY = mouths[0].y;
   // 容器内部铺满砖块,隔板为墙
   total = 0;
   for(let i=0;i<N;i++){
     if(!ins[i]) continue;
     const x = i%COLS, y = Math.floor(i/COLS);
-    if(S.baffle && S.baffle(x,y)){ grid[i] = 2; continue; }
+    if(L.baffle && L.baffle(x,y)){ grid[i] = 2; continue; }
     grid[i] = 1; hp[i] = tierAt(x, y, seed); total++;
   }
-  // 高难度关卡:通道口塞一段封口砖。以绿色(1 次)为主,只在最靠近入口的位置放最多 2 块高级砖
+  // 高难度关卡:通道口塞一段封口砖,以绿色为主,每个入口最靠外的位置放最多 2 块高级砖
   if(level >= 5){
-    const plug = level >= 8 ? 4 : 3, tough = level >= 10 ? 4 : level >= 8 ? 3 : 2;
-    const cells = [];
-    for(let i=0;i<N;i++){
-      if(!corr[i] || grid[i]) continue;
-      const y = Math.floor(i/COLS);
-      if(y >= endY - plug && y < endY){ grid[i] = 1; hp[i] = 1; total++; cells.push(i); }
+    const tough = level >= 10 ? 4 : level >= 8 ? 3 : 2;
+    const placed = [];
+    for(const i of plugCells){ if(grid[i] || ins[i]) continue; grid[i] = 1; hp[i] = 1; total++; placed.push(i); }
+    for(const m of mouths){
+      const mine = placed.filter(i=>{ const x=i%COLS, y=Math.floor(i/COLS); return x>=m.cx-1 && x<=m.cx+m.cw && y>=m.cy-4 && y<=m.cy+m.cw+3; });
+      const d = i=>{ const x=i%COLS, y=Math.floor(i/COLS); return Math.abs(x*CELL+2.5-m.x) + Math.abs(TOP+y*CELL+2.5-m.y); };
+      mine.sort((a,b)=>d(a)-d(b));
+      for(let k=0;k<Math.min(2, mine.length);k++) hp[mine[k]] = tough;
     }
-    cells.sort((a,b)=>b-a);                 // 行号越大越靠近入口
-    for(let k=0;k<Math.min(2, cells.length);k++) hp[cells[k]] = tough;
   }
   left = total; balls = []; parts = []; drops = []; clearT = 0; failT = 0; lives = LIVES; cd = 0;
   combo = 0; comboT = 0; comboShow = 0; aiming = false;
@@ -348,7 +384,12 @@ function draw(){
     ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(b.x, b.y, R+0.4, 0, 7); ctx.fill();
   }
   // 入口标记
-  ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.moveTo(mouthX-6, mouthY+10); ctx.lineTo(mouthX+6, mouthY+10); ctx.lineTo(mouthX, mouthY+3); ctx.fill();
+  ctx.fillStyle = '#ffd23f';
+  for(const m of mouths){
+    const [ux,uy] = {D:[0,-1], U:[0,1], L:[1,0], R:[-1,0]}[m.dir];      // 指向通道内部
+    const tx = m.x - ux*10, ty = m.y - uy*10;                             // 三角底边在通道口外 10px
+    ctx.beginPath(); ctx.moveTo(tx + uy*6, ty - ux*6); ctx.lineTo(tx - uy*6, ty + ux*6); ctx.lineTo(m.x - ux*3, m.y - uy*3); ctx.fill();
+  }
   // 瞄准预测线
   if(aiming && canLaunch()){
     const t = traceAim(aimAng, 1100);
